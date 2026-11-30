@@ -1,0 +1,77 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=SmartCardReader
+ClassGuid={50DD5230-BA8A-11D1-BF5D-0000F805F530}
+Provider=%CN%
+DriverVer = 02/13/2026,26.0.2602.18025
+CatalogFile=jcdkPCSC.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskId1%,,,""
+
+;*****************************************
+; jcdkPCSC Reader Install Section
+;*****************************************
+
+[Manufacturer]
+%FM%=jcdkPCSCReader,NTamd64
+
+[ControlFlags]
+ExcludeFromSelect = jcdkPCSCBus\jcdkPCSCReader
+
+;*****************************************
+; x64 Install Section
+;*****************************************
+
+[SourceDisksFiles.amd64]
+jcdkPCSC.sys  = 1,,
+
+
+[jcdkPCSCReader.NTamd64]
+%jcdkPCSCReader.DeviceDesc%=jcdkPCSCReader_Device, jcdkPCSCBus\jcdkPCSCReader
+
+[jcdkPCSCReader_Device.NTamd64]
+CopyFiles=jcdkPCSCReader_CopyFiles.NTamd64
+
+[jcdkPCSCReader_CopyFiles.NTamd64]
+jcdkPCSC.sys,,,2  ; FLG_COPY_NEWER
+
+[jcdkPCSCReader_Device.NTamd64.HW]
+AddReg = jcdkPCSCReader_HWParam.NTamd64
+
+[jcdkPCSCReader_HWParam.NTamd64]
+HKR,, SimuIP, 0x00000000, "127.0.0.1"
+HKR,, SimuPort, 0x00010001, 9025
+
+;-------------- Service installation
+[jcdkPCSCReader_Device.NTamd64.Services]
+AddService = jcdkPCSC, %SPSVCINST_ASSOCSERVICE%, jcdkPCSCReader_Service_Inst.NTamd64, jcdkPCSCReader_EventLog_Inst.NTamd64
+
+
+; -------------- jcdkPCSCReader driver install sections
+[jcdkPCSCReader_Service_Inst.NTamd64]
+DisplayName    = %jcdkPCSCReader.SvcDesc%
+ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+StartType      = 3               ; SERVICE_DEMAND_START 
+ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\jcdkPCSC.sys
+LoadOrderGroup = SmartCardReader
+
+[jcdkPCSCReader_EventLog_Inst.NTamd64]
+AddReg = jcdkPCSCReader_AddEventLog.NTamd64
+
+[jcdkPCSCReader_AddEventLog.NTamd64]
+HKR,, EventMessageFile, 0x00020000, "%%SystemRoot%%\system32\drivers\jcdkPCSC.sys"
+HKR,, TypesSupported,   0x00010001, 7
+
+[Strings]
+SPSVCINST_ASSOCSERVICE= 0x00000002
+FM = "Oracle Corporation"
+CN = "Oracle Corporation"
+DiskId1 = "Oracle Java Card PCSC Reader Installation Disk #1"
+jcdkPCSCReader.DeviceDesc = "Oracle Java Card PCSC Reader"
+jcdkPCSCReader.SvcDesc = "Oracle Java Card PCSC Service"

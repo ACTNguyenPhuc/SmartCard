@@ -1,0 +1,21 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates.
+ */
+{
+	"folders": [
+		{
+			"path": "applet"
+		},
+		{
+			"path": "client"
+		}
+	],
+	"settings": {
+		"terminal.integrated.env.windows": {
+			"package_list": "libPackageC packageA packageB"
+		},
+		"terminal.integrated.env.linux": {
+			"package_list": "libPackageC packageA packageB"
+		},
+	},
+}

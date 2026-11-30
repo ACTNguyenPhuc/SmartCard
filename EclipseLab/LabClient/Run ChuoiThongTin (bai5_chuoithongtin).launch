@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<launchConfiguration type="org.eclipse.jdt.launching.localJavaApplication">
+    <booleanAttribute key="org.eclipse.jdt.launching.ATTR_USE_START_ON_FIRST_THREAD" value="true"/>
+    <stringAttribute key="org.eclipse.jdt.launching.MAIN_TYPE" value="apdushell.ApduShell"/>
+    <stringAttribute key="org.eclipse.jdt.launching.MODULE_NAME" value="apdushell"/>
+    <stringAttribute key="org.eclipse.jdt.launching.PROGRAM_ARGUMENTS" value="&quot;D:/KMALearn/JavaSmartCard/BaiThucHanh1/bai5_chuoithongtin/ChuoiThongTin.java&quot;&#13;&#10;D:/KMALearn/JavaSmartCard/SDK/samples/client.config.properties&#13;&#10;D:/KMALearn/JavaSmartCard/Tools/build-applet.ps1"/>
+    <stringAttribute key="org.eclipse.jdt.launching.PROJECT_ATTR" value="LabClient"/>
+    <stringAttribute key="org.eclipse.jdt.launching.VM_ARGUMENTS" value="--add-modules ALL-MODULE-PATH"/>
+</launchConfiguration>

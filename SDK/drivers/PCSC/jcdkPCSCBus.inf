@@ -1,0 +1,71 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider=%CN%
+DriverVer = 02/13/2026,26.0.2602.18025
+CatalogFile=jcdkPCSC.cat
+PnpLockdown=1
+
+[Manufacturer]
+%FM%=jcdkPCSCBus,NTamd64
+
+;*****************************************
+; jcdkPCSC Bus Install Section
+;*****************************************
+
+;*****************************************
+; x64 Install Section
+;*****************************************
+
+[jcdkPCSCBus.NTamd64]
+%jcdkPCSCBus.DeviceDesc%=jcdkPCSCBus_Device, ROOT\jcdkPCSCBus
+
+[SourceDisksFiles]
+jcdkPCSC.sys  = 1,,
+
+[SourceDisksNames]
+1 = %DiskId1%,,,""
+
+[DestinationDirs]
+DefaultDestDir = 12
+DriverCopyFiles = 12
+
+[jcdkPCSCBus_Device.NTamd64]
+CopyFiles=jcdkPCSCBus_CopyFiles.NTamd64
+CopyINF=jcdkPCSCReader.inf
+
+[jcdkPCSCBus_CopyFiles.NTamd64]
+jcdkPCSC.sys
+
+;-------------- Service installation
+[jcdkPCSCBus_Device.NTamd64.Services]
+AddService = jcdkPCSC, %SPSVCINST_ASSOCSERVICE%, jcdkPCSCBus_Service_Inst.NTamd64, jcdkPCSCBus_EventLog_Inst.NTamd64
+
+; -------------- jcdkPCSCBus driver install sections
+[jcdkPCSCBus_Service_Inst.NTamd64]
+DisplayName    = %jcdkPCSCBus.SvcDesc%
+ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+StartType      = 3               ; SERVICE_DEMAND_START 
+ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\jcdkPCSC.sys
+LoadOrderGroup = SmartCardReader
+AddReg=jcdkPCSCBus_Param_Config.NTamd64
+
+[jcdkPCSCBus_Param_Config.NTamd64]
+HKR, Parameters, jcdkPCSCLogLevel, 0x00010001, 1
+
+[jcdkPCSCBus_EventLog_Inst.NTamd64]
+AddReg = jcdkPCSCBus_AddEventLog.NTamd64
+
+[jcdkPCSCBus_AddEventLog.NTamd64]
+HKR,, EventMessageFile, 0x00020000, "%%SystemRoot%%\system32\drivers\jcdkPCSC.sys"
+HKR,, TypesSupported,   0x00010001, 7
+
+[Strings]
+SPSVCINST_ASSOCSERVICE= 0x00000002
+FM = "Oracle Corporation"
+CN = "Oracle Corporation"
+DiskId1 = "Oracle Java Card PCSC Reader Installation Disk #1"
+jcdkPCSCBus.DeviceDesc = "Oracle Java Card PCSC Bus"
+jcdkPCSCBus.SvcDesc = "Oracle Java Card PCSC Service"

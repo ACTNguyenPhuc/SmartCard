@@ -1,0 +1,7 @@
+target/
+*.class
+.idea/
+.settings/
+.classpath
+.project
+db.properties.local
