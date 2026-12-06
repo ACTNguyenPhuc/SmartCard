@@ -177,4 +177,41 @@ class CardIssueServiceTest {
         assertEquals("ACTIVE", scalarString("SELECT status FROM resident_card WHERE card_id=?::uuid", second.cardId().toString()));
         assertNotEquals(first.fingerprint(), second.fingerprint());
     }
+
+    @Test
+    void customPinAndPukAreUsedOnChip() {
+        IssueSession s = kit.issue.begin(resident);
+        s.connectCard(); s.confirmApplet(); s.createRecord();
+        // PIN/PUK tự nhập quá dễ đoán bị từ chối, phiên vẫn ở bước 5 và có thể nhập lại
+        assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(AppException.class,
+                () -> s.prepareInitialSecrets("111111".toCharArray(), null)).code());
+        assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(AppException.class,
+                () -> s.prepareInitialSecrets(null, "12345678".toCharArray())).code());
+        assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(AppException.class,
+                () -> s.prepareInitialSecrets(null, "1234".toCharArray())).code());
+        assertEquals(IssueStep.INITIAL_PIN, s.step());
+        InitialSecrets sec = s.prepareInitialSecrets("704913".toCharArray(), "58203947".toCharArray());
+        assertArrayEquals("704913".toCharArray(), sec.pin());
+        assertArrayEquals("58203947".toCharArray(), sec.puk());
+        sec.wipe();
+        s.generateKey(); s.registerPublicKey();
+        // PIN ban đầu tự nhập phải là PIN thật trên chip (changeInitialPin VERIFY nó trước), PUK tự nhập dùng để ACTIVE
+        s.changeInitialPin("739204".toCharArray());
+        s.verifyKeyOwnership();
+        IssueResult res = s.activate();
+        assertEquals("ACTIVE", scalarString("SELECT status FROM resident_card WHERE card_id=?::uuid", res.cardId().toString()));
+        // PIN/PUK tự nhập không lọt vào audit
+        assertEquals(0, count("SELECT count(*) FROM audit_log WHERE details::text LIKE ? OR details::text LIKE ?", "%704913%", "%58203947%"));
+    }
+
+    @Test
+    void exportAuditRecordsEventWithoutSecrets() {
+        IssueSession s = kit.issue.begin(resident);
+        s.connectCard(); s.confirmApplet(); s.createRecord();
+        s.prepareInitialSecrets("704913".toCharArray(), "58203947".toCharArray()).wipe();
+        s.auditSecretsExported();
+        assertEquals(1, count("SELECT count(*) FROM audit_log WHERE action='CARD_SECRETS_EXPORTED'"));
+        assertEquals(0, count("SELECT count(*) FROM audit_log WHERE details::text LIKE ? OR details::text LIKE ?", "%704913%", "%58203947%"));
+        s.cancel("test");
+    }
 }

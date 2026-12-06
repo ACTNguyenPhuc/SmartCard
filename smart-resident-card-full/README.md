@@ -1,7 +1,7 @@
 # Smart Resident Card
 
 Hệ thống quản lý cư dân chung cư dùng thẻ thông minh (Java Card): ứng dụng desktop **Java Swing + FlatLaf**, CSDL **PostgreSQL**, applet **Java Card** (ECDSA P-256 + PIN/PUK). Xây dựng theo `Dac_ta_chuc_nang_Smart_Resident_Card.md` (SRC-SRS-001) và thiết kế Figma (`FIGMA_DESIGN_BRIEF.md`, `docs/figma/`). Icon: Font Awesome Free (SVG, 145 file trong `desktop/src/main/resources/icons/fa/`, giấy phép CC BY 4.0 — xem `docs/ICONS.md`).
-
+Command check card: certutil -scinfo
 ## Cấu trúc
 
 | Thư mục | Nội dung |

@@ -87,6 +87,7 @@ public final class IssueSession {
     private boolean recordCreated;
     private boolean keyRegistered;
     private boolean secretsIssued;
+    private boolean secretsCustom;
     private char[] pinInitial;
     private byte[] puk;
     private char[] pinNew;
@@ -169,30 +170,55 @@ public final class IssueSession {
 
     // ---- bước 5 ------------------------------------------------------------------------------
 
+    /** Bước 5 với PIN/PUK sinh ngẫu nhiên. */
+    public synchronized InitialSecrets prepareInitialSecrets() { return prepareInitialSecrets(null, null); }
+
     /**
-     * Bước 5: sinh PIN ban đầu (6 chữ số) và PUK (8 chữ số) bằng SecureRandom. Trả bản sao cho UI hiển thị MỘT LẦN
-     * (UI phải gọi {@code wipe()}); bản gốc chỉ nằm trong bộ nhớ phiên để cá thể hóa/khóa lại thẻ. Không lưu DB/log.
+     * Bước 5: đặt PIN ban đầu (6–8 chữ số) và PUK (8 chữ số). {@code customPin}/{@code customPuk} = null thì sinh ngẫu nhiên
+     * bằng SecureRandom (PIN 6 số); nếu có thì kiểm tra theo {@link PinPolicy} (sai: VALIDATION_ERROR, phiên không đổi bước).
+     * Mảng truyền vào KHÔNG bị xóa ở đây (người gọi tự xóa). Trả bản sao cho UI hiển thị MỘT LẦN (UI phải gọi {@code wipe()});
+     * bản gốc chỉ nằm trong bộ nhớ phiên để cá thể hóa/khóa lại thẻ. Không lưu DB/log.
      */
-    public synchronized InitialSecrets prepareInitialSecrets() {
+    public synchronized InitialSecrets prepareInitialSecrets(char[] customPin, char[] customPuk) {
         begin(IssueStep.INITIAL_PIN);
         if (secretsIssued) throw new AppException(ErrorCode.INVALID_STATE, "PIN/PUK ban đầu đã được cấp một lần, không thể xem lại.");
         char[] pin;
-        do {
-            pin = digits(6);
-            try {
-                PinPolicy.validate(pin);
-                break;
-            } catch (AppException e) {
-                Arrays.fill(pin, '\0');   // dãy quá dễ đoán: sinh lại
-            }
-        } while (true);
-        char[] pukChars = digits(Apdu.PUK_LEN);
+        if (customPin != null) {
+            PinPolicy.validate(customPin);
+            pin = customPin.clone();
+        } else {
+            do {
+                pin = digits(6);
+                try {
+                    PinPolicy.validate(pin);
+                    break;
+                } catch (AppException e) {
+                    Arrays.fill(pin, ' ');   // dãy quá dễ đoán: sinh lại
+                }
+            } while (true);
+        }
+        char[] pukChars;
+        if (customPuk != null) {
+            PinPolicy.validatePuk(customPuk);
+            pukChars = customPuk.clone();
+        } else {
+            pukChars = digits(Apdu.PUK_LEN);
+        }
         pinInitial = pin;
         puk = new byte[pukChars.length];
         for (int i = 0; i < pukChars.length; i++) puk[i] = (byte) pukChars[i];
+        secretsCustom = customPin != null || customPuk != null;
         secretsIssued = true;
         next = IssueStep.GENERATE_KEY;
         return new InitialSecrets(pin.clone(), pukChars);
+    }
+
+    /** Ghi audit việc nhân viên xuất PIN/PUK ra file (chỉ ghi sự kiện, không bao giờ ghi giá trị PIN/PUK). */
+    public synchronized void auditSecretsExported() {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("resident", residentCode);
+        d.put("custom", secretsCustom);
+        Audit.log("CARD_SECRETS_EXPORTED", "CARD", cardNumber, Audit.SUCCESS, d);
     }
 
     // ---- bước 6 ------------------------------------------------------------------------------

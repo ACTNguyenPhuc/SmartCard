@@ -20,6 +20,7 @@ import com.smartresident.ui.components.Buttons;
 import com.smartresident.ui.components.Dialogs;
 import com.smartresident.ui.components.FormField;
 import com.smartresident.ui.components.ReaderChip;
+import com.smartresident.ui.components.Toaster;
 import com.smartresident.ui.theme.Icons;
 import com.smartresident.ui.theme.Theme;
 import com.smartresident.ui.util.Async;
@@ -88,6 +89,10 @@ public class CardIssueWizardDialog extends JDialog {
     private javax.swing.Timer resDebounce;
     private ReaderChip stateChip;
     private IssueSecretBox secretBox;
+    private JPanel choicePanel, revealPanel, customFields;
+    private JRadioButton rbRandom, rbCustom;
+    private JPasswordField secPin, secPinConfirm, secPuk, secPukConfirm;
+    private FormField secPinField, secPinConfirmField, secPukField, secPukConfirmField;
     private JPasswordField pinNew, pinConfirm;
     private FormField pinNewField, pinConfirmField;
     private List<JButton> simButtons = new ArrayList<>();
@@ -492,21 +497,178 @@ public class CardIssueWizardDialog extends JDialog {
 
     // ---- bước 5
     private void buildSecrets(JPanel p) {
-        banner(p, Theme.Tone.WARNING, "Ghi lại PIN ban đầu và PUK ngay bây giờ. Thông tin này chỉ hiển thị MỘT lần, không được lưu trữ "
+        // --- pha 1: chọn cách đặt PIN/PUK
+        choicePanel = new JPanel();
+        choicePanel.setOpaque(false);
+        choicePanel.setLayout(new BoxLayout(choicePanel, BoxLayout.Y_AXIS));
+        choicePanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        banner(choicePanel, Theme.Tone.INFO, "Chọn cách đặt PIN ban đầu và PUK cho thẻ. PIN ban đầu chỉ dùng một lần "
+                + "(cư dân sẽ tự đặt PIN mới ở bước 8); PUK do Ban quản lý giữ để mở khóa PIN khi cần.");
+        rbRandom = new JRadioButton("Sinh ngẫu nhiên (khuyến nghị)", true);
+        rbCustom = new JRadioButton("Tự nhập PIN và PUK");
+        ButtonGroup bg = new ButtonGroup();
+        for (JRadioButton rb : new JRadioButton[]{rbRandom, rbCustom}) {
+            rb.setOpaque(false);
+            rb.setFont(Theme.FONT_LABEL);
+            rb.setAlignmentX(Component.LEFT_ALIGNMENT);
+            bg.add(rb);
+            choicePanel.add(rb);
+        }
+        choicePanel.add(Box.createVerticalStrut(10));
+
+        customFields = new JPanel(new GridLayout(2, 2, 14, 0));
+        customFields.setOpaque(false);
+        customFields.setAlignmentX(Component.LEFT_ALIGNMENT);
+        customFields.setMaximumSize(new Dimension(520, 170));
+        JPasswordField[] pf = new JPasswordField[4];
+        String[] labels = {"PIN ban đầu", "Nhập lại PIN", "PUK (8 chữ số)", "Nhập lại PUK"};
+        String[] holders = {"6–8 chữ số", "Nhập lại PIN", "8 chữ số", "Nhập lại PUK"};
+        FormField[] ff = new FormField[4];
+        for (int i = 0; i < 4; i++) {
+            pf[i] = new JPasswordField();
+            pf[i].putClientProperty("JPasswordField.showRevealButton", true);
+            pf[i].putClientProperty("JTextField.placeholderText", holders[i]);
+            pf[i].setPreferredSize(new Dimension(220, Theme.CONTROL_HEIGHT));
+            ff[i] = new FormField(labels[i], pf[i]);
+            customFields.add(ff[i]);
+        }
+        secPin = pf[0]; secPinConfirm = pf[1]; secPuk = pf[2]; secPukConfirm = pf[3];
+        secPinField = ff[0]; secPinConfirmField = ff[1]; secPukField = ff[2]; secPukConfirmField = ff[3];
+        customFields.setVisible(false);
+        choicePanel.add(customFields);
+        java.awt.event.ActionListener toggle = e -> {
+            customFields.setVisible(rbCustom.isSelected());
+            if (rbCustom.isSelected()) secPin.requestFocusInWindow();
+            choicePanel.revalidate();
+            Window w = SwingUtilities.getWindowAncestor(choicePanel);
+            if (w != null) w.pack();
+        };
+        rbRandom.addActionListener(toggle);
+        rbCustom.addActionListener(toggle);
+        p.add(choicePanel);
+
+        // --- pha 2: hiển thị MỘT lần + xuất file
+        revealPanel = new JPanel();
+        revealPanel.setOpaque(false);
+        revealPanel.setLayout(new BoxLayout(revealPanel, BoxLayout.Y_AXIS));
+        revealPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        revealPanel.setVisible(false);
+        banner(revealPanel, Theme.Tone.WARNING, "Ghi lại PIN ban đầu và PUK ngay bây giờ. Thông tin này chỉ hiển thị MỘT lần, không được lưu trữ "
                 + "và sẽ không hiển thị lại sau khi bấm \"Đã ghi lại\".");
         JComponent holder = new JPanel(new BorderLayout());
         holder.setOpaque(false);
         holder.setAlignmentX(Component.LEFT_ALIGNMENT);
         holder.setMaximumSize(new Dimension(520, 104));
         holder.putClientProperty("src.secretHolder", Boolean.TRUE);
-        p.add(holder);
-        p.add(Box.createVerticalStrut(12));
-        JLabel note = new JLabel(Html.wrap("PIN ban đầu chỉ dùng một lần: cư dân sẽ tự đặt PIN mới ở bước 8. PUK (8 số) do Ban quản lý lưu giữ "
-                + "để mở khóa PIN khi cần (FR-11).", 410));
+        revealPanel.add(holder);
+        revealPanel.add(Box.createVerticalStrut(10));
+        JPanel exportRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        exportRow.setOpaque(false);
+        exportRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JButton export = Buttons.secondary("Xuất file PIN/PUK (.txt)", "file-export");
+        export.addActionListener(e -> exportSecrets());
+        exportRow.add(export);
+        revealPanel.add(exportRow);
+        revealPanel.add(Box.createVerticalStrut(6));
+        JLabel note = new JLabel(Html.wrap("File xuất ra chứa PIN/PUK dạng chữ rõ: chỉ giao cho người có thẩm quyền, cất nơi an toàn "
+                + "và xóa sau khi dùng. Hệ thống ghi audit việc xuất file (không ghi giá trị).", 410));
         note.setFont(Theme.FONT_SMALL);
         note.setForeground(Theme.TEXT_SECONDARY);
         note.setAlignmentX(Component.LEFT_ALIGNMENT);
-        p.add(note);
+        revealPanel.add(note);
+        p.add(revealPanel);
+    }
+
+    /** Rút gọn thông báo của PinPolicy cho vừa chiều rộng ô nhập. */
+    private static String brief(String m) {
+        return m == null ? null : m.replace(": không dùng dãy số lặp hoặc liên tiếp.", " (dãy lặp/liên tiếp)");
+    }
+
+    /** Pha 1 -> tạo PIN/PUK (ngẫu nhiên hoặc tự nhập đã kiểm tra) rồi chuyển sang pha hiển thị. */
+    private void doPrepareSecrets() {
+        char[] cp = null, cu = null;
+        if (rbCustom != null && rbCustom.isSelected()) {
+            char[] a = secPin.getPassword(), b = secPinConfirm.getPassword();
+            char[] c = secPuk.getPassword(), d = secPukConfirm.getPassword();
+            secPinField.clearError(); secPinConfirmField.clearError(); secPukField.clearError(); secPukConfirmField.clearError();
+            boolean bad = false;
+            try {
+                try { PinPolicy.validate(a); } catch (AppException e) { secPinField.setError(brief(e.getMessage())); bad = true; }
+                if (!bad && !Arrays.equals(a, b)) { secPinConfirmField.setError("PIN nhập lại không khớp"); bad = true; }
+                boolean pukBad = false;
+                try { PinPolicy.validatePuk(c); } catch (AppException e) { secPukField.setError(brief(e.getMessage())); pukBad = true; }
+                if (!pukBad && !Arrays.equals(c, d)) { secPukConfirmField.setError("PUK nhập lại không khớp"); pukBad = true; }
+                bad |= pukBad;
+                if (!bad && Arrays.equals(a, c)) { secPukField.setError("PUK phải khác PIN"); bad = true; }
+            } finally {
+                Arrays.fill(b, '\0'); Arrays.fill(d, '\0');
+                if (bad) { Arrays.fill(a, '\0'); Arrays.fill(c, '\0'); }
+            }
+            if (bad) return;
+            secPin.setText(""); secPinConfirm.setText(""); secPuk.setText(""); secPukConfirm.setText("");
+            cp = a; cu = c;
+        }
+        final char[] fp = cp, fu = cu;
+        runStep(4, "Đang tạo PIN ban đầu và PUK…", () -> {
+            try {
+                return session.prepareInitialSecrets(fp, fu);
+            } finally {
+                if (fp != null) Arrays.fill(fp, '\0');
+                if (fu != null) Arrays.fill(fu, '\0');
+            }
+        }, res -> {
+            InitialSecrets sec = (InitialSecrets) res;
+            try {
+                stepper.setStatus(4, IssueStepper.Status.PENDING);   // chờ nhân viên ghi lại
+                busy = false;
+                showSecrets(sec.pin().clone(), sec.puk().clone());
+            } finally {
+                sec.wipe();
+            }
+            note("• Bước 5: PIN/PUK đã hiển thị một lần");
+        });
+    }
+
+    /** Ghi PIN/PUK ra file văn bản (UTF-8) do nhân viên chọn; ghi audit sự kiện (không kèm giá trị). */
+    private void exportSecrets() {
+        if (secretBox == null || secretBox.isWiped()) return;
+        String number = previewMode ? previewCard : (session == null ? null : session.cardNumber());
+        JFileChooser fc = new JFileChooser();
+        fc.setDialogTitle("Xuất PIN/PUK ra file");
+        fc.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter("Tệp văn bản (*.txt)", "txt"));
+        fc.setSelectedFile(new java.io.File("PIN-PUK_" + (number == null ? "the" : number) + ".txt"));
+        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        java.io.File f = fc.getSelectedFile();
+        if (!f.getName().toLowerCase().endsWith(".txt")) f = new java.io.File(f.getParentFile(), f.getName() + ".txt");
+        if (f.exists() && !Dialogs.confirm(this, "Ghi đè file", "File \"" + f.getName() + "\" đã tồn tại. Ghi đè?", true, "Ghi đè", "Hủy")) return;
+        char[] pin = secretBox.pinCopy(), puk = secretBox.pukCopy();
+        if (pin == null || puk == null) return;
+        String nl = System.lineSeparator();
+        try (java.io.BufferedWriter w = java.nio.file.Files.newBufferedWriter(f.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+            w.write('﻿');   // BOM để Notepad đời cũ đọc đúng tiếng Việt
+            w.write("SMART RESIDENT CARD - PIN/PUK BAN ĐẦU" + nl);
+            w.write("==================================" + nl);
+            w.write("Số thẻ     : " + (number == null ? "—" : number) + nl);
+            w.write("Cư dân     : " + (residentLabel == null ? "—" : residentLabel) + nl);
+            w.write("Thời điểm  : " + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")) + nl);
+            w.write(nl);
+            w.write("PIN ban đầu: "); w.write(pin); w.write(nl);
+            w.write("PUK        : "); w.write(puk); w.write(nl);
+            w.write(nl);
+            w.write("LƯU Ý: PIN ban đầu chỉ dùng một lần, cư dân phải đặt PIN mới khi nhận thẻ (bước 8)." + nl);
+            w.write("PUK dùng để mở khóa PIN - giao cho Ban quản lý giữ. File chứa thông tin mật dạng chữ rõ:" + nl);
+            w.write("cất nơi an toàn và xóa file ngay sau khi đã lưu vào nơi bảo mật." + nl);
+        } catch (java.io.IOException | RuntimeException e) {
+            Dialogs.error(this, new AppException(com.smartresident.error.ErrorCode.INTERNAL_ERROR, "Không ghi được file: " + e.getMessage()));
+            return;
+        } finally {
+            Arrays.fill(pin, '\0');
+            Arrays.fill(puk, '\0');
+        }
+        Toaster.success(this, "Đã xuất file " + f.getName());
+        if (!previewMode && session != null) {
+            Async.runVoid(() -> session.auditSecretsExported(), () -> { }, e -> { /* audit lỗi không chặn người dùng */ });
+        }
     }
 
     /** Hiển thị PIN/PUK (bản sao) trong khung nổi bật; mảng truyền vào bị xóa ngay. */
@@ -517,6 +679,10 @@ public class CardIssueWizardDialog extends JDialog {
             Arrays.fill(pin, '\0');
             Arrays.fill(puk, '\0');
         }
+        if (choicePanel != null) choicePanel.setVisible(false);
+        if (revealPanel != null) revealPanel.setVisible(true);
+        setRunning(null);
+        updateButtons();
         JComponent holder = findHolder(bodyHolder);
         if (holder != null) {
             holder.removeAll();
@@ -524,6 +690,9 @@ public class CardIssueWizardDialog extends JDialog {
             holder.revalidate();
             holder.repaint();
         }
+        bodyHolder.revalidate();
+        bodyHolder.repaint();
+        pack();
     }
 
     private static JComponent findHolder(Container c) {
@@ -596,7 +765,7 @@ public class CardIssueWizardDialog extends JDialog {
         btnBack.setVisible(!closeOnly && cur == 1 && !fromReissue);
         btnCancel.setEnabled(!busy);
         btnBack.setEnabled(!busy);
-        String text = closeOnly ? "Đóng" : failedAt >= 0 ? "Thử lại" : cur == 4 ? "Đã ghi lại" : "Tiếp tục";
+        String text = closeOnly ? "Đóng" : failedAt >= 0 ? "Thử lại" : cur == 4 ? (secretBox == null ? "Tạo PIN/PUK" : "Đã ghi lại") : "Tiếp tục";
         btnNext.setText(text);
         boolean ok = !busy;
         if (!closeOnly && cur == 0 && failedAt < 0) ok = ok && resList != null && resList.getSelectedValue() != null;
@@ -656,6 +825,7 @@ public class CardIssueWizardDialog extends JDialog {
         hideError();
         if (f >= 0) {
             if (f == 0) doBegin();
+            else if (f == 4) { if (secretBox == null) doPrepareSecrets(); else acknowledgeSecrets(); }
             else if (f == 7) doChangePin();
             else runChain(f);
             return;
@@ -663,7 +833,7 @@ public class CardIssueWizardDialog extends JDialog {
         switch (cur) {
             case 0 -> doBegin();
             case 1 -> runChain(1);
-            case 4 -> acknowledgeSecrets();
+            case 4 -> { if (secretBox == null) doPrepareSecrets(); else acknowledgeSecrets(); }
             case 7 -> doChangePin();
             default -> { }
         }
@@ -708,19 +878,8 @@ public class CardIssueWizardDialog extends JDialog {
             });
             case 3 -> runStep(3, running(3), () -> session.createRecord(), res -> {
                 note("✓ Bước 4: Đã tạo hồ sơ thẻ " + res + " (PREPARING)");
-                runChain(4);
-            });
-            case 4 -> runStep(4, "Đang sinh PIN ban đầu và PUK…", () -> session.prepareInitialSecrets(), res -> {
-                InitialSecrets sec = (InitialSecrets) res;
-                try {
-                    stepper.setStatus(4, IssueStepper.Status.PENDING);   // chờ nhân viên ghi lại
-                    busy = false;
-                    renderStep(4);
-                    showSecrets(sec.pin().clone(), sec.puk().clone());
-                } finally {
-                    sec.wipe();
-                }
-                note("• Bước 5: PIN/PUK đã hiển thị một lần");
+                busy = false;
+                renderStep(4);   // dừng: nhân viên chọn sinh ngẫu nhiên hoặc tự nhập PIN/PUK
             });
             case 5 -> runStep(5, running(5), () -> { session.generateKey(); return null; }, res -> {
                 note("✓ Bước 6: Chip đã sinh cặp khóa ECDSA P-256");

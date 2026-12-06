@@ -87,6 +87,9 @@ public final class Toaster {
             Dimension d = t.getPreferredSize();
             y -= d.height;
             t.setBounds(lp.getWidth() - d.width - 24, y, d.width, d.height);
+            // JLayeredPane không có layout manager nên không tự validate toast mới: nếu thiếu, icon/chữ ở trạng thái
+            // chưa layout (khung trống) cho tới khi có lần validate khác.
+            t.validate();
             y -= 8;
         }
         lp.repaint();

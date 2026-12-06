@@ -23,6 +23,11 @@ class IssueSecretBox extends JComponent {
 
     boolean isWiped() { return pin == null; }
 
+    /** Bản sao PIN/PUK để xuất file; người gọi phải tự xóa mảng (Arrays.fill) sau khi dùng. Null nếu đã {@link #wipe()}. */
+    char[] pinCopy() { return pin == null ? null : pin.clone(); }
+
+    char[] pukCopy() { return puk == null ? null : puk.clone(); }
+
     void wipe() {
         if (pin != null) Arrays.fill(pin, '\0');
         if (puk != null) Arrays.fill(puk, '\0');

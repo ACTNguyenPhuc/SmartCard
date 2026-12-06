@@ -28,4 +28,23 @@ public final class PinPolicy {
             throw new AppException(ErrorCode.VALIDATION_ERROR, "PIN quá dễ đoán: không dùng dãy số lặp hoặc liên tiếp.");
         }
     }
+
+    /** PUK: đúng 8 chữ số, không phải dãy lặp hoặc liên tiếp (cùng quy tắc "dễ đoán" như PIN). */
+    public static void validatePuk(char[] puk) {
+        if (puk == null || puk.length != 8) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR, "PUK phải gồm đúng 8 chữ số.");
+        }
+        for (char ch : puk) {
+            if (ch < '0' || ch > '9') throw new AppException(ErrorCode.VALIDATION_ERROR, "PUK chỉ được gồm chữ số.");
+        }
+        boolean same = true, asc = true, desc = true;
+        for (int i = 1; i < puk.length; i++) {
+            if (puk[i] != puk[0]) same = false;
+            if (puk[i] != puk[i - 1] + 1) asc = false;
+            if (puk[i] != puk[i - 1] - 1) desc = false;
+        }
+        if (same || asc || desc) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR, "PUK quá dễ đoán: không dùng dãy số lặp hoặc liên tiếp.");
+        }
+    }
 }
