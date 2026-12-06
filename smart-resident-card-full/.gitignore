@@ -7,3 +7,5 @@ cp.txt
 desktop/db.properties
 
 .demo-data/
+
+/db.properties

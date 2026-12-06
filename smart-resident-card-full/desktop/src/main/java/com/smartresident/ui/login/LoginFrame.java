@@ -22,15 +22,15 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-/** UI-01 Đăng nhập: thẻ trắng giữa màn nền #F8FAFC. */
+/** UI-01 Đăng nhập: bố cục chia đôi — panel thương hiệu gradient bên trái, form bên phải. */
 public class LoginFrame extends JFrame {
     private final LoginHandler handler;
     private final Consumer<Session> onSuccess;
     private final JTextField username = new JTextField();
     private final JPasswordField password = new JPasswordField();
-    private final JButton loginBtn = Buttons.primary("Đăng nhập");
+    private final JButton loginBtn = Buttons.primary("Đăng nhập", "right-to-bracket");
     private final ReaderChip dbChip = new ReaderChip();
-    private final Banner error = new Banner(Theme.Tone.DANGER, " ", 320);
+    private final Banner error = new Banner(Theme.Tone.DANGER, " ", 340);
     private ScheduledExecutorService poller;
 
     public LoginFrame(LoginHandler handler, Consumer<Session> onSuccess) {
@@ -40,8 +40,13 @@ public class LoginFrame extends JFrame {
         setDefaultCloseOperation(EXIT_ON_CLOSE);
         getContentPane().setBackground(Theme.BG);
         setLayout(new GridBagLayout());
-        add(buildCard());
-        setMinimumSize(new Dimension(520, 640));
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.fill = GridBagConstraints.BOTH; gc.weighty = 1; gc.gridy = 0;
+        gc.gridx = 0; gc.weightx = 0.46;
+        add(buildBrandPanel(), gc);
+        gc.gridx = 1; gc.weightx = 0.54;
+        add(buildFormPanel(), gc);
+        setMinimumSize(new Dimension(900, 640));
         Rectangle usable = GraphicsEnvironment.isHeadless() ? new Rectangle(0, 0, 1366, 768)
                 : GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         setSize(Math.min(1366, usable.width), Math.min(768, usable.height));
@@ -68,67 +73,192 @@ public class LoginFrame extends JFrame {
 
     public ReaderChip dbChip() { return dbChip; }
 
-    private JComponent buildCard() {
-        JPanel card = new JPanel() {
-            @Override public Dimension getPreferredSize() { return new Dimension(400, Math.max(428, super.getPreferredSize().height)); }
+    // ------------------------------------------------------------------ panel thương hiệu (trái)
+
+    private JComponent buildBrandPanel() {
+        JPanel p = new JPanel() {
+            @Override public Dimension getPreferredSize() { return new Dimension(560, 600); }
+            @Override public Dimension getMinimumSize() { return new Dimension(380, 600); }
             @Override protected void paintComponent(Graphics g) {
                 Graphics2D g2 = (Graphics2D) g.create();
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
-                g2.setColor(Theme.SURFACE);
-                g2.fill(new RoundRectangle2D.Float(0, 0, getWidth(), getHeight(), 14, 14));
-                g2.setColor(Theme.BORDER);
-                g2.draw(new RoundRectangle2D.Float(0.5f, 0.5f, getWidth() - 1, getHeight() - 1, 14, 14));
+                int w = getWidth(), h = getHeight();
+                g2.setPaint(new LinearGradientPaint(0, 0, w, h, new float[]{0f, 0.55f, 1f},
+                        new Color[]{Theme.hex("#1E3A8A"), Theme.hex("#2563EB"), Theme.hex("#4F46E5")}));
+                g2.fillRect(0, 0, w, h);
+                // vòng tròn trang trí
+                g2.setColor(new Color(255, 255, 255, 18));
+                g2.fill(new java.awt.geom.Ellipse2D.Float(w * 0.55f, -h * 0.18f, w * 0.75f, w * 0.75f));
+                g2.setColor(new Color(255, 255, 255, 14));
+                g2.fill(new java.awt.geom.Ellipse2D.Float(-w * 0.30f, h * 0.62f, w * 0.70f, w * 0.70f));
+                g2.setColor(new Color(255, 255, 255, 30));
+                g2.setStroke(new BasicStroke(1.5f));
+                g2.draw(new java.awt.geom.Ellipse2D.Float(w * 0.62f, h * 0.10f, w * 0.55f, w * 0.55f));
+                paintCard(g2, w, h);
                 g2.dispose();
             }
         };
-        card.setOpaque(false);
-        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-        card.setBorder(BorderFactory.createEmptyBorder(32, 32, 32, 32));
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.setBorder(BorderFactory.createEmptyBorder(40, 56, 32, 48));
 
+        // logo + tên
+        JPanel brand = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        brand.setOpaque(false);
+        brand.setAlignmentX(Component.LEFT_ALIGNMENT);
         JComponent logo = new JComponent() {
             @Override protected void paintComponent(Graphics g) {
                 Graphics2D g2 = (Graphics2D) g.create();
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g2.setColor(Theme.PRIMARY);
-                g2.fill(new RoundRectangle2D.Float(0, 0, getWidth(), getHeight(), 10, 10));
+                g2.setColor(new Color(255, 255, 255, 40));
+                g2.fill(new RoundRectangle2D.Float(0, 0, getWidth(), getHeight(), 12, 12));
+                g2.setColor(new Color(255, 255, 255, 90));
+                g2.draw(new RoundRectangle2D.Float(0.5f, 0.5f, getWidth() - 1, getHeight() - 1, 12, 12));
                 Icons.get("id-card", 20, Color.WHITE).paintIcon(this, g2, (getWidth() - 20) / 2, (getHeight() - 20) / 2);
                 g2.dispose();
             }
         };
-        logo.setPreferredSize(new Dimension(40, 40));
-        logo.setMaximumSize(new Dimension(40, 40));
-        logo.setMinimumSize(new Dimension(40, 40));
-        logo.setAlignmentX(Component.LEFT_ALIGNMENT);
-        card.add(logo);
-        card.add(Box.createVerticalStrut(20));
-        card.add(left(Theme.label("Smart Resident Card", Theme.FONT_TITLE, Theme.TEXT)));
-        card.add(Box.createVerticalStrut(14));
-        card.add(left(Theme.label("Đăng nhập để tiếp tục", Theme.FONT_BODY, Theme.TEXT_SECONDARY)));
-        card.add(Box.createVerticalStrut(20));
+        logo.setPreferredSize(new Dimension(44, 44));
+        brand.add(logo);
+        JLabel bn = Theme.label("Smart Resident Card", Theme.font(16, Font.BOLD), Color.WHITE);
+        bn.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 0));
+        brand.add(bn);
+        brand.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+        p.add(brand);
 
-        username.putClientProperty("JTextField.placeholderText", "admin");
+        p.add(Box.createVerticalStrut(64));
+        JLabel kicker = Theme.label("HỆ THỐNG QUẢN LÝ CƯ DÂN", Theme.font(12, Font.BOLD), new Color(255, 255, 255, 170));
+        p.add(left(kicker));
+        p.add(Box.createVerticalStrut(10));
+        p.add(left(Theme.label("<html>Một tấm thẻ,<br>mọi tiện ích chung cư</html>", Theme.font(32, Font.BOLD), Color.WHITE)));
+        p.add(Box.createVerticalStrut(14));
+        p.add(left(Theme.label("<html>Ra vào, thanh toán, đặt tiện ích và nhận bưu phẩm<br>— xác thực bằng thẻ thông minh.</html>",
+                Theme.font(14, Font.PLAIN), new Color(255, 255, 255, 205))));
+        p.add(Box.createVerticalStrut(32));
+        p.add(feature("shield-halved", "Xác thực thẻ an toàn", "Chữ ký ECDSA P-256, PIN/PUK lưu trong thẻ"));
+        p.add(Box.createVerticalStrut(16));
+        p.add(feature("wallet", "Ví cư dân", "Nạp tiền, thanh toán phí, sổ cái bất biến"));
+        p.add(Box.createVerticalStrut(16));
+        p.add(feature("building", "Căn hộ & tiện ích", "Cư dân, đặt chỗ, bưu phẩm, yêu cầu dịch vụ"));
+        p.add(Box.createVerticalGlue());
+        p.add(left(Theme.label("© 2026 Smart Resident Card · SRC-SRS-001", Theme.FONT_SMALL, new Color(255, 255, 255, 140))));
+        return p;
+    }
+
+    private JComponent feature(String icon, String title, String desc) {
+        JPanel row = new JPanel(new BorderLayout(14, 0));
+        row.setOpaque(false);
+        row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JComponent badge = new JComponent() {
+            @Override protected void paintComponent(Graphics g) {
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(new Color(255, 255, 255, 36));
+                g2.fill(new RoundRectangle2D.Float(0, 0, getWidth(), getHeight(), 10, 10));
+                Icons.get(icon, 16, Color.WHITE).paintIcon(this, g2, (getWidth() - 16) / 2, (getHeight() - 16) / 2);
+                g2.dispose();
+            }
+        };
+        badge.setPreferredSize(new Dimension(36, 36));
+        JPanel wrap = new JPanel(new GridBagLayout());
+        wrap.setOpaque(false);
+        wrap.add(badge);
+        row.add(wrap, BorderLayout.WEST);
+        JPanel text = new JPanel();
+        text.setOpaque(false);
+        text.setLayout(new BoxLayout(text, BoxLayout.Y_AXIS));
+        text.add(left(Theme.label(title, Theme.font(14, Font.BOLD), Color.WHITE)));
+        text.add(Box.createVerticalStrut(2));
+        text.add(left(Theme.label(desc, Theme.FONT_BODY, new Color(255, 255, 255, 190))));
+        row.add(text, BorderLayout.CENTER);
+        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
+        return row;
+    }
+
+    /** Hình minh họa chiếc thẻ nghiêng ở góc dưới phải panel (trang trí). */
+    private static void paintCard(Graphics2D g0, int w, int h) {
+        Graphics2D g = (Graphics2D) g0.create();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        int cw = 250, ch = 158;
+        g.translate(w - cw - 36, h - ch - 70);
+        g.rotate(Math.toRadians(-14));
+        // bóng
+        g.setColor(new Color(0, 0, 0, 38));
+        g.fill(new RoundRectangle2D.Float(8, 14, cw, ch, 20, 20));
+        // thân thẻ
+        g.setPaint(new GradientPaint(0, 0, new Color(255, 255, 255, 235), cw, ch, new Color(219, 234, 254, 225)));
+        g.fill(new RoundRectangle2D.Float(0, 0, cw, ch, 20, 20));
+        // chip
+        g.setPaint(new GradientPaint(0, 0, Theme.hex("#FDE68A"), 0, 30, Theme.hex("#F59E0B")));
+        g.fill(new RoundRectangle2D.Float(22, 40, 40, 30, 7, 7));
+        g.setColor(new Color(146, 64, 14, 120));
+        g.setStroke(new BasicStroke(1f));
+        g.drawLine(22, 55, 62, 55); g.drawLine(42, 40, 42, 70);
+        // sóng contactless
+        g.setColor(Theme.alpha(Theme.PRIMARY, 150));
+        g.setStroke(new BasicStroke(2.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        for (int i = 0; i < 3; i++) g.draw(new java.awt.geom.Arc2D.Float(cw - 62 + i * 9, 36 - i * 5 + 10, 22 + i * 10, 22 + i * 10, -50, 100, java.awt.geom.Arc2D.OPEN));
+        // dòng chữ giả
+        g.setColor(Theme.alpha(Theme.hex("#1E3A8A"), 190));
+        g.fill(new RoundRectangle2D.Float(22, 96, 120, 9, 9, 9));
+        g.setColor(Theme.alpha(Theme.hex("#1E3A8A"), 90));
+        g.fill(new RoundRectangle2D.Float(22, 114, 80, 7, 7, 7));
+        g.fill(new RoundRectangle2D.Float(cw - 62, 118, 40, 7, 7, 7));
+        g.dispose();
+    }
+
+    // ------------------------------------------------------------------ form (phải)
+
+    private JComponent buildFormPanel() {
+        JPanel side = new JPanel(new GridBagLayout());
+        side.setBackground(Theme.SURFACE);
+
+        JPanel form = new JPanel() {   // rộng cố định 360, cao theo nội dung (banner lỗi hiện ra thì form tự dài thêm)
+            @Override public Dimension getPreferredSize() { return new Dimension(360, super.getPreferredSize().height); }
+            @Override public Dimension getMaximumSize() { return getPreferredSize(); }
+        };
+        form.setOpaque(false);
+        form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
+
+        form.add(left(Theme.label("Chào mừng trở lại", Theme.font(26, Font.BOLD), Theme.TEXT)));
+        form.add(Box.createVerticalStrut(8));
+        form.add(left(Theme.label("Đăng nhập tài khoản quản trị để tiếp tục", Theme.FONT_LABEL, Theme.TEXT_SECONDARY)));
+        form.add(Box.createVerticalStrut(32));
+
+        username.putClientProperty("JTextField.placeholderText", "Nhập tên đăng nhập");
+        username.putClientProperty("JTextField.leadingIcon", Icons.get("user", 14, Theme.TEXT_DISABLED));
         password.putClientProperty("JPasswordField.showRevealButton", true);
-        password.putClientProperty("JTextField.placeholderText", "Mật khẩu");
-        card.add(field("Tên đăng nhập", username));
-        card.add(Box.createVerticalStrut(16));
-        card.add(field("Mật khẩu", password));
-        card.add(Box.createVerticalStrut(12));
+        password.putClientProperty("JTextField.placeholderText", "Nhập mật khẩu");
+        password.putClientProperty("JTextField.leadingIcon", Icons.get("lock", 14, Theme.TEXT_DISABLED));
+        form.add(field("Tên đăng nhập", username));
+        form.add(Box.createVerticalStrut(18));
+        form.add(field("Mật khẩu", password));
+        form.add(Box.createVerticalStrut(14));
         error.setAlignmentX(Component.LEFT_ALIGNMENT);
         error.setVisible(false);
         error.setMaximumSize(new Dimension(Integer.MAX_VALUE, 80));
-        card.add(error);
-        card.add(Box.createVerticalStrut(16));
+        form.add(error);
+        form.add(Box.createVerticalStrut(18));
         loginBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
-        loginBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, Theme.CONTROL_HEIGHT));
+        loginBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
+        loginBtn.setPreferredSize(new Dimension(100, 42));
+        loginBtn.setFont(Theme.font(14, Font.BOLD));
         loginBtn.addActionListener(e -> doLogin());
-        card.add(loginBtn);
-        card.add(Box.createVerticalStrut(16));
+        form.add(loginBtn);
+        form.add(Box.createVerticalStrut(28));
+
+        JPanel sep = new JPanel();
+        sep.setBackground(Theme.BORDER);
+        sep.setPreferredSize(new Dimension(10, 1));
+        sep.setMaximumSize(new Dimension(Integer.MAX_VALUE, 1));
+        sep.setAlignmentX(Component.LEFT_ALIGNMENT);
+        form.add(sep);
+        form.add(Box.createVerticalStrut(14));
 
         JPanel bottom = new JPanel(new BorderLayout());
         bottom.setOpaque(false);
         bottom.setAlignmentX(Component.LEFT_ALIGNMENT);
-        JButton cfg = Buttons.text("Cấu hình kết nối (Admin)");
+        JButton cfg = Buttons.text("Cấu hình kết nối (Admin)", "gear");
         cfg.setFont(Theme.FONT_LABEL.deriveFont(Font.PLAIN, 13f));
         cfg.putClientProperty("FlatLaf.style", "margin:2,0,2,8;minimumHeight:24;hoverBackground:#00000000;pressedBackground:#00000000;borderColor:#00000000;hoverBorderColor:#00000000;pressedBorderColor:#00000000;focusWidth:0;foreground:" + Theme.hex(Theme.PRIMARY));
         cfg.addActionListener(e -> new DbConfigDialog(this).showDialog());
@@ -138,8 +268,10 @@ public class LoginFrame extends JFrame {
         chipWrap.add(dbChip);
         bottom.add(chipWrap, BorderLayout.EAST);
         bottom.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-        card.add(bottom);
-        return card;
+        form.add(bottom);
+
+        side.add(form);
+        return side;
     }
 
     private static JComponent left(JComponent c) { c.setAlignmentX(Component.LEFT_ALIGNMENT); return c; }
@@ -153,11 +285,11 @@ public class LoginFrame extends JFrame {
         l.setBorder(BorderFactory.createEmptyBorder(0, 0, 6, 0));
         l.setAlignmentX(Component.LEFT_ALIGNMENT);
         f.setAlignmentX(Component.LEFT_ALIGNMENT);
-        f.setPreferredSize(new Dimension(100, Theme.CONTROL_HEIGHT));
-        f.setMaximumSize(new Dimension(Integer.MAX_VALUE, Theme.CONTROL_HEIGHT));
+        f.setPreferredSize(new Dimension(100, 42));
+        f.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
         p.add(l);
         p.add(f);
-        p.setMaximumSize(new Dimension(Integer.MAX_VALUE, 80));
+        p.setMaximumSize(new Dimension(Integer.MAX_VALUE, 86));
         return p;
     }
 
