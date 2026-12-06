@@ -1,0 +1,15 @@
+Font Awesome Free 6.x (https://fontawesome.com)
+Copyright 2024 Fonticons, Inc.
+
+Các file .svg trong thư mục này là ICON của Font Awesome Free, được cấp phép theo
+Creative Commons Attribution 4.0 International (CC BY 4.0):
+    https://creativecommons.org/licenses/by/4.0/
+Chi tiết giấy phép Font Awesome Free: https://fontawesome.com/license/free
+
+  - Icons : CC BY 4.0   (các file .svg ở đây)
+  - Fonts : SIL OFL 1.1 (không dùng trong dự án này)
+  - Code  : MIT License (không dùng trong dự án này)
+
+Nguồn tải: https://github.com/FortAwesome/Font-Awesome (nhánh 6.x, thư mục svgs/).
+Các icon không được chỉnh sửa nội dung; ứng dụng chỉ đổi màu fill lúc hiển thị (FlatSVGIcon ColorFilter).
+Mỗi file SVG giữ nguyên dòng chú thích bản quyền của Font Awesome.

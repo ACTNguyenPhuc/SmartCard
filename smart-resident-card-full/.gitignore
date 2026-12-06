@@ -1,0 +1,9 @@
+target*/
+out*/
+cp.txt
+*.class
+.idea/
+*.iml
+desktop/db.properties
+
+.demo-data/

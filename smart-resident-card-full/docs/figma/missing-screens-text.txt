@@ -1,0 +1,123 @@
+
+=== UI-01 Đăng nhập
+
+=== UI-02 Dashboard
+
+=== UI-03 Cư dân
+
+=== UI-04 Căn hộ
+
+=== UI-05 Thẻ thông minh
+
+=== UI-06 Xác thực thẻ
+
+=== UI-07 Tiện ích
+
+=== UI-08 Booking / Check-in
+
+=== UI-09 Ví và thanh toán
+
+=== UI-10 Bưu phẩm
+
+=== UI-11 Yêu cầu dịch vụ
+
+=== UI-12 Người dùng và phân quyền
+(16,10) Người dùng
+(16,10) Vai trò &amp; quyền
+(16,10) Lịch sử thay đổi
+(12,10) Username
+(12,10) Họ tên
+(12,10) Vai trò
+(12,10) Trạng thái
+(12,10) Đăng nhập cuối
+(12,10) Thao tác
+(12,10) admin
+(12,10) Nguyễn Văn A
+(12,10) Admin
+(12,10) 06/12 08:30
+(12,10) Sửa
+(12,10) manager01
+(12,10) Lê Hoàng Long
+(12,10) Manager
+(12,10) 06/12 08:12
+(12,10) Sửa
+(12,10) reception02
+(12,10) Phạm Thị Mai
+(12,10) Reception
+(12,10) 05/12 17:40
+(12,10) Sửa
+(12,10) security03
+(12,10) Đỗ Văn Sơn
+(12,10) Security
+(12,10) 04/12 22:05
+(12,10) Mở khóa
+(12,10) finance01
+(12,10) Bùi Thu Trang
+(12,10) Finance
+(12,10) 01/12 10:15
+(12,10) Sửa
+(0,10) Hiển thị 1–5 / 12 tài khoản
+(17,17) Thêm / sửa tài khoản
+(17,391) Không xóa tài khoản admin cuối cùng; tài khoản có lịch sử chỉ DISABLED.
+
+=== UI-12b Ma trận phân quyền
+
+=== UI-13 Báo cáo
+
+=== UI-14 Audit log
+(12,10) Thời gian
+(12,10) Actor
+(12,10) Action
+(12,10) Entity
+(12,10) Entity ID
+(12,10) Kết quả
+(12,10) 06/12 09:12
+(12,10) reception02
+(12,10) CARD_AUTH
+(12,10) CARD
+(12,10) SRC-000101
+(12,10) 06/12 09:10
+(12,10) finance01
+(12,10) PAYMENT_DEBIT
+(12,10) WALLET
+(12,10) W-000101
+(12,10) 06/12 08:55
+(12,10) admin
+(12,10) CARD_BLOCK
+(12,10) CARD
+(12,10) SRC-000087
+(12,10) 06/12 08:30
+(12,10) admin
+(12,10) LOGIN_SUCCESS
+(12,10) USER
+(12,10) admin
+(12,10) 06/12 08:21
+(12,10) security03
+(12,10) LOGIN_FAILED
+(12,10) USER
+(12,10) security03
+(0,10) Hiển thị 1–5 / 1,904 bản ghi
+(17,17) Chi tiết bản ghi
+(0,0) Action
+(0,18) CARD_BLOCK
+(0,0) Actor
+(0,18) admin (Admin)
+(0,0) Entity
+(0,18) CARD • SRC-000087
+(0,0) correlation_id
+(0,18) c-5e91a07f
+(0,0) Trước → Sau
+(0,18) ACTIVE → BLOCKED
+(0,0) Lý do
+(0,18) LOST
+(17,353) Không ghi PIN, private key, mật khẩu hoặc challenge secret.
+
+=== UI-15 Cấu hình
+(16,10) Cơ sở dữ liệu
+(16,10) Đầu đọc
+(16,10) Applet &amp; bảo mật
+(16,10) Chính sách
+(17,17) Kết nối PostgreSQL
+(24,5) DB: Online
+(17,17) Đầu đọc &amp; Applet
+(17,17) Chính sách PIN &amp; challenge

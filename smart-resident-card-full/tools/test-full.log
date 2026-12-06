@@ -1,0 +1,152 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] --------------< com.smartresident:smart-resident-desktop >--------------
+[INFO] Building Smart Resident Card - Desktop 1.0.0
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ smart-resident-desktop ---
+[INFO] Copying 147 resources from src\main\resources to target-int\classes
+[INFO] Copying 3 resources from ..\database to target-int\classes\db
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ smart-resident-desktop ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ smart-resident-desktop ---
+[INFO] skip non existing resourceDirectory D:\KMALearn\JavaSmartCard\smart-resident-card-full\desktop\src\test\resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ smart-resident-desktop ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.5.2:test (default-test) @ smart-resident-desktop ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running com.smartresident.admin.ConfigServiceTest
+SLF4J: Failed to load class "org.slf4j.impl.StaticLoggerBinder".
+SLF4J: Defaulting to no-operation (NOP) logger implementation
+SLF4J: See http://www.slf4j.org/codes.html#StaticLoggerBinder for further details.
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 16.40 s -- in com.smartresident.admin.ConfigServiceTest
+[INFO] Running com.smartresident.admin.UserServiceTest
+[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 16.24 s -- in com.smartresident.admin.UserServiceTest
+[INFO] Running com.smartresident.audit.AuditJsonTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in com.smartresident.audit.AuditJsonTest
+[INFO] Running com.smartresident.audit.AuditServiceTest
+[AUDIT][861D1E01] C?nh báo: không ghi ???c audit X SQLState=22001
+[AUDIT][D42EE420] KHÔNG ghi ???c audit X SQLState=22001
+[AUDIT][C659688B] KHÔNG ghi ???c audit X SQLState=22001
+[DB][BF53927B] open -> DB_CONNECTION_ERROR SQLState=08001 Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+[AUDIT][7E0B5932] C?nh báo: không ghi ???c audit DOWN
+[DB][5187930E] open -> DB_CONNECTION_ERROR SQLState=08001 Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+[DB][2A177058] tx -> VALIDATION_ERROR SQLState=23001 ERROR: B?ng audit_log là b?t bi?n: không cho phép UPDATE (ch? INSERT; s?a sai b?ng b?n ghi m?i, ví dùng REVERSAL)
+[DB][A7FB37BA] tx -> VALIDATION_ERROR SQLState=23001 ERROR: B?ng audit_log là b?t bi?n: không cho phép DELETE (ch? INSERT; s?a sai b?ng b?n ghi m?i, ví dùng REVERSAL)
+[AUDIT][3457B39D] C?nh báo: không ghi ???c audit BAD_OUTCOME SQLState=22001
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 30.21 s -- in com.smartresident.audit.AuditServiceTest
+[INFO] Running com.smartresident.auth.AuthServiceTest
+[DB][C857CA5C] open -> DB_CONNECTION_ERROR SQLState=08001 Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+[AUTH] Không ghi ???c LOGOUT: AppException
+[DB][8E740E1D] open -> DB_CONNECTION_ERROR SQLState=08001 Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 19.91 s -- in com.smartresident.auth.AuthServiceTest
+[INFO] Running com.smartresident.auth.PasswordHasherTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.621 s -- in com.smartresident.auth.PasswordHasherTest
+[INFO] Running com.smartresident.card.CardManagerTest
+Dec 06, 2026 10:11:57 PM com.smartresident.card.CardManager setState
+WARNING: CardStateListener ném l?i
+java.lang.IllegalStateException: listener l?i
+	at com.smartresident.card.CardManagerTest.lambda$backgroundPollingDetectsInsertAndRemoveWithoutRefresh$5(CardManagerTest.java:219)
+	at com.smartresident.card.CardManager.setState(CardManager.java:460)
+	at com.smartresident.card.CardManager.detectCard(CardManager.java:303)
+	at com.smartresident.card.CardManager.doPoll(CardManager.java:288)
+	at com.smartresident.card.CardManager.pollOnce(CardManager.java:252)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:572)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:317)
+	at java.base/java.util.concurrent.ScheduledThreadPoolExecutor$ScheduledFutureTask.run(ScheduledThreadPoolExecutor.java:304)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+
+Dec 06, 2026 10:11:57 PM com.smartresident.card.CardManager setState
+WARNING: CardStateListener ném l?i
+java.lang.IllegalStateException: listener l?i
+	at com.smartresident.card.CardManagerTest.lambda$backgroundPollingDetectsInsertAndRemoveWithoutRefresh$5(CardManagerTest.java:219)
+	at com.smartresident.card.CardManager.setState(CardManager.java:460)
+	at com.smartresident.card.CardManager.recompute(CardManager.java:447)
+	at com.smartresident.card.CardManager$Obs.onCardInfo(CardManager.java:517)
+	at com.smartresident.card.CardService.getCardInfo(CardService.java:78)
+	at com.smartresident.card.CardManager.detectCard(CardManager.java:311)
+	at com.smartresident.card.CardManager.doPoll(CardManager.java:288)
+	at com.smartresident.card.CardManager.pollOnce(CardManager.java:252)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:572)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:317)
+	at java.base/java.util.concurrent.ScheduledThreadPoolExecutor$ScheduledFutureTask.run(ScheduledThreadPoolExecutor.java:304)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.421 s -- in com.smartresident.card.CardManagerTest
+[INFO] Running com.smartresident.card.SimulatedCardTest
+Dec 06, 2026 10:11:57 PM com.smartresident.card.SimulatedCardTransport load
+WARNING: Không ??c ???c t?p th? ?o (IOException); dùng th? tr?ng.
+[INFO] Tests run: 31, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.344 s -- in com.smartresident.card.SimulatedCardTest
+[INFO] Running com.smartresident.cardauth.CardAuthFlowTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.507 s -- in com.smartresident.cardauth.CardAuthFlowTest
+[INFO] Running com.smartresident.cardauth.CardAuthServiceTest
+[INFO] Tests run: 28, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 24.02 s -- in com.smartresident.cardauth.CardAuthServiceTest
+[INFO] Running com.smartresident.cards.CardIssueServiceTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.878 s -- in com.smartresident.cards.CardIssueServiceTest
+[INFO] Running com.smartresident.cards.CardLifecycleServiceTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 12.28 s -- in com.smartresident.cards.CardLifecycleServiceTest
+[INFO] Running com.smartresident.crypto.CanonicalPayloadTest
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.016 s -- in com.smartresident.crypto.CanonicalPayloadTest
+[INFO] Running com.smartresident.crypto.PublicKeysAndVerifierTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0 s -- in com.smartresident.crypto.PublicKeysAndVerifierTest
+[INFO] Running com.smartresident.db.DbTest
+[DB][58BA9A10] tx -> VALIDATION_ERROR SQLState=23514 ERROR: new row for relation "app_user" violates check constraint "ck_app_user_status"
+[DB][FB1442A3] tx -> CONFLICT SQLState=23505 ERROR: duplicate key value violates unique constraint "uq_app_user_username"
+[DB][E51BF5BE] tx -> VALIDATION_ERROR SQLState=23502 ERROR: null value in column "password_hash" of relation "app_user" violates not-null constraint
+[DB][9F9E8780] tx -> VALIDATION_ERROR SQLState=23514 ERROR: new row for relation "app_user" violates check constraint "ck_app_user_status"
+[DB][57A47E0F] tx -> CONFLICT SQLState=23503 ERROR: insert or update on table "user_role" violates foreign key constraint "user_role_user_id_fkey"
+[DB][B9C706B0] tx -> VALIDATION_ERROR SQLState=22001 ERROR: value too long for type character varying(50)
+[DB][1F929C96] tx -> TRANSACTION_FAILED SQLState=42P01 ERROR: relation "bang_khong_ton_tai" does not exist
+[DB][10026EAC] open -> DB_CONNECTION_ERROR SQLState=08001 Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+[DB][22C0F56D] open -> DB_CONNECTION_ERROR SQLState=08001 Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+[DB][D11C902E] open -> DB_CONNECTION_ERROR SQLState=08001 Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+[DB][2E4EFA88] open -> DB_CONNECTION_ERROR SQLState=08001 Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.782 s -- in com.smartresident.db.DbTest
+[INFO] Running com.smartresident.facility.FacilityBookingTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.885 s -- in com.smartresident.facility.FacilityBookingTest
+[INFO] Running com.smartresident.facility.UsageServiceTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.901 s -- in com.smartresident.facility.UsageServiceTest
+[INFO] Running com.smartresident.parcel.ParcelServiceTest
+[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 17.71 s -- in com.smartresident.parcel.ParcelServiceTest
+[INFO] Running com.smartresident.report.DashboardServiceTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.968 s -- in com.smartresident.report.DashboardServiceTest
+[INFO] Running com.smartresident.report.ReportServiceTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.355 s -- in com.smartresident.report.ReportServiceTest
+[INFO] Running com.smartresident.resident.ApartmentServiceTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.116 s -- in com.smartresident.resident.ApartmentServiceTest
+[INFO] Running com.smartresident.resident.ResidentServiceTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.324 s -- in com.smartresident.resident.ResidentServiceTest
+[INFO] Running com.smartresident.security.PermissionMatrixTest
+[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in com.smartresident.security.PermissionMatrixTest
+[INFO] Running com.smartresident.servicereq.ServiceRequestServiceTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.95 s -- in com.smartresident.servicereq.ServiceRequestServiceTest
+[INFO] Running com.smartresident.ui.screens.AuditFormatTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.010 s -- in com.smartresident.ui.screens.AuditFormatTest
+[INFO] Running com.smartresident.wallet.WalletPaymentTest
+[DB][D4E3B281] tx -> TRANSACTION_FAILED SQLState=null mô ph?ng m?t k?t n?i
+[DB][565D095B] tx -> TRANSACTION_FAILED SQLState=null mô ph?ng
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 23.12 s -- in com.smartresident.wallet.WalletPaymentTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 271, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  04:09 min
+[INFO] Finished at: 2026-12-06T22:14:41+07:00
+[INFO] ------------------------------------------------------------------------
