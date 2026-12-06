@@ -10,7 +10,7 @@ public record FacilitySlot(UUID slotId, UUID facilityId, Integer dayOfWeek, Loca
 
     private static final DateTimeFormatter HM = DateTimeFormatter.ofPattern("HH:mm");
 
-    public String label() { return HM.format(startTime) + "–" + HM.format(endTime); }
+    public String label() { return DayTime.fmt(startTime) + "–" + DayTime.fmt(endTime); }
 
     public String dayLabel() {
         if (dayOfWeek == null) return "Mọi ngày";

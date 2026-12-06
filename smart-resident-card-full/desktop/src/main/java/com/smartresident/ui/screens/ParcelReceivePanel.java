@@ -58,6 +58,7 @@ final class ParcelReceivePanel extends JPanel {
         });
         label.putClientProperty("JTextField.placeholderText", "Tên in trên bưu phẩm (nếu chưa biết cư dân)");
         receivedAt.putClientProperty("JTextField.placeholderText", "dd/MM/yyyy HH:mm");
+        com.smartresident.ui.components.DatePicker.attach(receivedAt, true);
         note.putClientProperty("JTextField.placeholderText", "Hàng dễ vỡ…");
 
         trackingField = new FormField("Mã vận đơn", tracking).setRequired(true);

@@ -205,7 +205,7 @@ final class PaymentUi {
 
         DateField() {
             putClientProperty("JTextField.placeholderText", "dd/mm/yyyy");
-            putClientProperty("JTextField.trailingIcon", Icons.get("regular-calendar", 14, Theme.TEXT_DISABLED));
+            com.smartresident.ui.components.DatePicker.attach(this, false);   // nút lịch chọn ngày
             putClientProperty("JTextField.showClearButton", true);
             setFont(Theme.FONT_BODY);
             setPreferredSize(new Dimension(150, Theme.CONTROL_HEIGHT));
@@ -254,6 +254,7 @@ final class PaymentUi {
             cb.addItem(HM.format(t));
             if (t.plusMinutes(stepMinutes).isBefore(t)) break;   // qua nửa đêm
         }
+        if (endsAtMidnight(last)) cb.addItem("24:00");
         cb.setEditable(true);
         cb.setPreferredSize(new Dimension(110, Theme.CONTROL_HEIGHT));
         return cb;
@@ -266,22 +267,18 @@ final class PaymentUi {
             cb.addItem(HM.format(t));
             if (t.plusMinutes(stepMinutes).isBefore(t)) break;
         }
+        if (endsAtMidnight(last)) cb.addItem("24:00");
         if (sel != null) cb.setSelectedItem(sel);
     }
 
-    /** "6:00"/"06:00" -> LocalTime; null nếu sai. */
+    /** Giới hạn trên là cuối ngày (23:59 hoặc 24:00) -> combo có thêm mục "24:00". */
+    private static boolean endsAtMidnight(LocalTime last) {
+        return last != null && (com.smartresident.facility.model.DayTime.isEnd(last) || last.equals(LocalTime.of(23, 59)));
+    }
+
+    /** "6:00"/"06:00"/"24:00" -> LocalTime (24:00 = {@link com.smartresident.facility.model.DayTime#END}); null nếu sai. */
     static LocalTime parseTime(Object o) {
-        if (o == null) return null;
-        String s = o.toString().trim();
-        try {
-            String[] p = s.split(":");
-            if (p.length != 2) return null;
-            int h = Integer.parseInt(p[0].trim()), m = Integer.parseInt(p[1].trim());
-            if (h < 0 || h > 23 || m < 0 || m > 59) return null;
-            return LocalTime.of(h, m);
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        return com.smartresident.facility.model.DayTime.parse(o);
     }
 
     /**

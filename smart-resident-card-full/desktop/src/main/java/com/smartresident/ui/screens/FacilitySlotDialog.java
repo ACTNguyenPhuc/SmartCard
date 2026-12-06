@@ -42,13 +42,14 @@ final class FacilitySlotDialog extends FormDialog {
         capacity.putClientProperty("JTextField.placeholderText", "Để trống = theo sức chứa tiện ích (" + facility.capacity() + ")");
         if (editing != null) {
             day.setSelectedIndex(editing.dayOfWeek() == null ? 0 : editing.dayOfWeek());
-            start.setSelectedItem(PaymentUi.HM.format(editing.startTime()));
-            end.setSelectedItem(PaymentUi.HM.format(editing.endTime()));
+            start.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(editing.startTime()));
+            end.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(editing.endTime()));
             capacity.setText(editing.capacity() == null ? "" : String.valueOf(editing.capacity()));
         } else {
-            start.setSelectedItem(PaymentUi.HM.format(facility.openTime()));
+            start.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(facility.openTime()));
             LocalTime e = facility.openTime().plusHours(1);
-            end.setSelectedItem(PaymentUi.HM.format(e.isAfter(facility.closeTime()) ? facility.closeTime() : e));
+            boolean wrapped = e.isBefore(facility.openTime());   // mở lúc 23:xx: +1h qua nửa đêm
+            end.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(wrapped || e.isAfter(facility.closeTime()) ? facility.closeTime() : e));
         }
         fStart = new FormField("Giờ bắt đầu", start).setRequired(true);
         fEnd = new FormField("Giờ kết thúc", end).setRequired(true);

@@ -160,6 +160,7 @@ final class ParcelDialogs {
 
             until = new JTextField(ParcelScreen.fmtFull(LocalDateTime.now().plusDays(7).withHour(23).withMinute(59).withSecond(0).withNano(0)));
             until.putClientProperty("JTextField.placeholderText", "dd/MM/yyyy HH:mm");
+            com.smartresident.ui.components.DatePicker.attach(until, true);
             untilField = new FormField("Hiệu lực đến", until).setRequired(true).setHelper("Định dạng dd/MM/yyyy HH:mm, phải ở tương lai.");
             onlyThis = new JCheckBox("Chỉ áp dụng cho bưu phẩm " + parcel.parcelCode(), true);
             onlyThis.setOpaque(false);

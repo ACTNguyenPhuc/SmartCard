@@ -83,6 +83,7 @@ final class ResidentFormDialog extends ResidentBaseDialog {
         tName.putClientProperty("JTextField.placeholderText", "Nguyễn Thị Lan");
         tDob = new JTextField();
         tDob.putClientProperty("JTextField.placeholderText", "dd/MM/yyyy");
+        com.smartresident.ui.components.DatePicker.attach(tDob, false);
         tId = new JTextField();
         tId.putClientProperty("JTextField.placeholderText", "CCCD / hộ chiếu (không bắt buộc)");
         tPhone = new JTextField();

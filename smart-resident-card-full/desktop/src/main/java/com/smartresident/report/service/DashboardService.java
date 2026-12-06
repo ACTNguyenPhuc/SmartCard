@@ -3,6 +3,7 @@ package com.smartresident.report.service;
 import com.smartresident.db.Db;
 import com.smartresident.report.model.DashboardKpis;
 import com.smartresident.report.model.DashboardSection;
+import com.smartresident.report.model.DayPoint;
 import com.smartresident.report.model.RecentTransaction;
 import com.smartresident.report.model.UpcomingBooking;
 import com.smartresident.security.Guard;
@@ -18,7 +19,9 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -109,6 +112,65 @@ public class DashboardService {
                         out.add(new RecentTransaction(rs.getString(1), rs.getString(2), amt, ts(rs, 4), rs.getString(5)));
                     }
                 }
+            }
+            return out;
+        });
+    }
+
+    /**
+     * Số booking (không tính CANCELLED) theo ngày, từ 3 ngày trước đến 3 ngày sau hôm nay (7 điểm, hôm nay ở giữa);
+     * null nếu không có FACILITY_VIEW.
+     */
+    public List<DayPoint> bookingTrend() {
+        Session s = Guard.require(Permission.DASHBOARD_VIEW);
+        if (!s.has(DashboardSection.BOOKINGS.required())) return null;
+        return Db.tx(c -> {
+            List<DayPoint> out = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT d::date, count(b.status) FILTER (WHERE b.status <> 'CANCELLED') "
+                            + "FROM generate_series(CURRENT_DATE - 3, CURRENT_DATE + 3, interval '1 day') d "
+                            + "LEFT JOIN facility_booking b ON b.start_at >= d AND b.start_at < d + interval '1 day' "
+                            + "GROUP BY d ORDER BY d");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(new DayPoint(rs.getDate(1).toLocalDate(), rs.getLong(2), 0));
+            }
+            return out;
+        });
+    }
+
+    /**
+     * Tiền vào (a = CREDIT) / tiền ra (b = DEBIT) của giao dịch APPROVED theo ngày, 7 ngày gần nhất (hôm nay ở cuối);
+     * null nếu không có WALLET_VIEW.
+     */
+    public List<DayPoint> walletTrend() {
+        Session s = Guard.require(Permission.DASHBOARD_VIEW);
+        if (!s.has(DashboardSection.TRANSACTIONS.required())) return null;
+        return Db.tx(c -> {
+            List<DayPoint> out = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT d::date, COALESCE(sum(t.amount) FILTER (WHERE t.direction = 'CREDIT'), 0), "
+                            + "COALESCE(sum(t.amount) FILTER (WHERE t.direction = 'DEBIT'), 0) "
+                            + "FROM generate_series(CURRENT_DATE - 6, CURRENT_DATE, interval '1 day') d "
+                            + "LEFT JOIN wallet_transaction t ON t.status = 'APPROVED' AND t.created_at >= d "
+                            + "AND t.created_at < d + interval '1 day' GROUP BY d ORDER BY d");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(new DayPoint(rs.getDate(1).toLocalDate(),
+                        rs.getBigDecimal(2).doubleValue(), rs.getBigDecimal(3).doubleValue()));
+            }
+            return out;
+        });
+    }
+
+    /** Số thẻ theo trạng thái (ACTIVE, BLOCKED, PENDING...), chỉ trạng thái có thẻ; null nếu không có CARD_VIEW. */
+    public Map<String, Long> cardStatusBreakdown() {
+        Session s = Guard.require(Permission.DASHBOARD_VIEW);
+        if (!s.has(DashboardSection.CARDS.required())) return null;
+        return Db.tx(c -> {
+            Map<String, Long> out = new LinkedHashMap<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT status, count(*) FROM resident_card GROUP BY status ORDER BY count(*) DESC, status");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.put(rs.getString(1), rs.getLong(2));
             }
             return out;
         });

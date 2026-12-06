@@ -54,7 +54,7 @@ public final class Sql {
 
     public static UUID uuid(ResultSet rs, int i) throws SQLException { return rs.getObject(i, UUID.class); }
 
-    public static LocalTime time(ResultSet rs, int i) throws SQLException { return rs.getObject(i, LocalTime.class); }
+    public static LocalTime time(ResultSet rs, int i) throws SQLException { return com.smartresident.facility.model.DayTime.read(rs, i); }
 
     public static Integer intOrNull(ResultSet rs, int i) throws SQLException {
         int v = rs.getInt(i);

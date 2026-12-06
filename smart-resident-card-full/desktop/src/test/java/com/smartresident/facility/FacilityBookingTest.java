@@ -7,6 +7,7 @@ import com.smartresident.error.ErrorCode;
 import com.smartresident.facility.model.BookingFilter;
 import com.smartresident.facility.model.BookingInput;
 import com.smartresident.facility.model.BookingRow;
+import com.smartresident.facility.model.DayTime;
 import com.smartresident.facility.model.Facility;
 import com.smartresident.facility.model.FacilityInput;
 import com.smartresident.facility.model.FacilityRow;
@@ -100,6 +101,40 @@ class FacilityBookingTest {
         PgTestSupport.loginAs("reception", "Demo@123");
         assertEquals(ErrorCode.PERMISSION_DENIED, denied(() -> facilities.search(null, null, null, 1, 5)).code());
         assertEquals(ErrorCode.PERMISSION_DENIED, denied(() -> bookings.confirm(UUID.randomUUID())).code());
+    }
+
+    @Test
+    void facilityOpen24HoursSlotsAndBookingUntilMidnight() {
+        Facility f = facilities.create(new FacilityInput("H24", "Phòng gym 24/24", "Thể thao", null, 3,
+                LocalTime.MIDNIGHT, DayTime.END, BigDecimal.ZERO, "PER_USE", false, null, null));
+        assertEquals("00:00–24:00", f.hours());
+        assertTrue(f.open24h());
+        // đọc lại từ DB vẫn là 24:00 (không bị làm tròn về 23:59)
+        Facility again = facilities.get(f.facilityId());
+        assertEquals("00:00–24:00", again.hours());
+        assertTrue(again.open24h());
+        // khung giờ cuối ngày 23:00–24:00
+        facilities.addSlot(f.facilityId(), new SlotInput(null, LocalTime.of(23, 0), DayTime.END, null));
+        // hết ngày không nằm trong giờ mở cửa 22:00 của tiện ích khác
+        Facility early = facilities.create(new FacilityInput("H22", "Phòng đọc", "Khác", null, 3, LocalTime.of(6, 0),
+                LocalTime.of(22, 0), BigDecimal.ZERO, "PER_USE", false, null, null));
+        assertEquals(ErrorCode.VALIDATION_ERROR, denied(() -> facilities.addSlot(early.facilityId(),
+                new SlotInput(null, LocalTime.of(21, 0), DayTime.END, null))).code());
+        // đặt lịch 23:00–24:00 (kết thúc 00:00 ngày hôm sau)
+        TestCard a = CardFixtures.activeCard();
+        BookingRow r = bookings.create(new BookingInput(a.residentId(), f.facilityId(), tomorrow.atTime(23, 0),
+                tomorrow.plusDays(1).atStartOfDay(), 1));
+        assertEquals("23:00–24:00", r.timeRange());
+        List<SlotAvailability> av = bookings.availability(f.facilityId(), tomorrow);
+        SlotAvailability last = av.get(av.size() - 1);
+        assertEquals("23:00–24:00", last.label());
+        assertEquals(1, last.booked());
+        // kết thúc sau 00:00 nhưng không phải đúng 24:00 thì vẫn bị từ chối (cùng một ngày)
+        assertEquals(ErrorCode.VALIDATION_ERROR, denied(() -> bookings.create(new BookingInput(a.residentId(), f.facilityId(),
+                tomorrow.atTime(23, 0), tomorrow.plusDays(1).atTime(1, 0), 1))).code());
+        // tiện ích đóng 22:00 không nhận đặt đến 24:00
+        assertEquals(ErrorCode.INVALID_STATE, denied(() -> bookings.create(new BookingInput(a.residentId(), early.facilityId(),
+                tomorrow.atTime(21, 0), tomorrow.plusDays(1).atStartOfDay(), 1))).code());
     }
 
     // ---- FR-15 ----

@@ -173,10 +173,12 @@ final class BookingCreateDialog extends FormDialog {
                 String[] hrs = f.hours().split("–");
                 LocalTime o = PaymentUi.parseTime(hrs[0]), cl = PaymentUi.parseTime(hrs[1]);
                 if (o != null && cl != null) {
-                    PaymentUi.refillTimeCombo(start, o, cl.minusMinutes(30).isBefore(o) ? o : cl.minusMinutes(30), 30);
+                    LocalTime lastStart = com.smartresident.facility.model.DayTime.isEnd(cl) ? LocalTime.of(23, 30) : cl.minusMinutes(30);
+                    PaymentUi.refillTimeCombo(start, o, lastStart.isBefore(o) ? o : lastStart, 30);
                     PaymentUi.refillTimeCombo(end, o.plusMinutes(30), cl, 30);
-                    start.setSelectedItem(PaymentUi.HM.format(o));
-                    end.setSelectedItem(PaymentUi.HM.format(o.plusHours(1).isAfter(cl) ? cl : o.plusHours(1)));
+                    start.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(o));
+                    LocalTime e1 = o.plusHours(1);
+                    end.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(e1.isBefore(o) || e1.isAfter(cl) ? cl : e1));
                 }
             } catch (RuntimeException ignored) { /* giờ hiển thị không đọc được: giữ nguyên combo */ }
         }
@@ -209,8 +211,8 @@ final class BookingCreateDialog extends FormDialog {
         if (r < 0 || r >= slots.size()) return;
         SlotAvailability s = slots.get(r);
         if (!s.bookable()) return;
-        start.setSelectedItem(PaymentUi.HM.format(s.start()));
-        end.setSelectedItem(PaymentUi.HM.format(s.end()));
+        start.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(s.start()));
+        end.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(s.end()));
     }
 
     private BookingInput parse() {
@@ -243,7 +245,7 @@ final class BookingCreateDialog extends FormDialog {
         }
         if (!ok) return null;
         String nt = note.getText().trim();
-        return new BookingInput(res.id(), f.facilityId(), LocalDateTime.of(d, s), LocalDateTime.of(d, e), n, nt.isEmpty() ? null : nt);
+        return new BookingInput(res.id(), f.facilityId(), LocalDateTime.of(d, s), com.smartresident.facility.model.DayTime.at(d, e), n, nt.isEmpty() ? null : nt);
     }
 
     @Override protected String validateForm() {

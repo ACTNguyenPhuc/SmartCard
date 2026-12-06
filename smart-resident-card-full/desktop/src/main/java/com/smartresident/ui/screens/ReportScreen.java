@@ -122,6 +122,7 @@ public class ReportScreen extends ScreenPanel {
     private static JTextField dateField() {
         JTextField f = new JTextField();
         f.putClientProperty("JTextField.placeholderText", "dd/MM/yyyy");
+        com.smartresident.ui.components.DatePicker.attach(f, false);
         return f;
     }
 

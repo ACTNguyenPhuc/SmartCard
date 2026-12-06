@@ -15,5 +15,8 @@ public record BookingRow(UUID bookingId, String code, UUID residentId, String re
     public LocalDate date() { return start.toLocalDate(); }
 
     /** "09:00–10:00" */
-    public String timeRange() { return HM.format(start) + "–" + HM.format(end); }
+    public String timeRange() {
+        boolean toMidnight = end.toLocalDate().isAfter(start.toLocalDate()) && end.toLocalTime().equals(java.time.LocalTime.MIDNIGHT);
+        return HM.format(start) + "–" + (toMidnight ? "24:00" : HM.format(end));
+    }
 }

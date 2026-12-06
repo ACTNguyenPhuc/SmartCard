@@ -16,7 +16,10 @@ public record Facility(UUID facilityId, String code, String name, String type, S
     private static final DateTimeFormatter HM = DateTimeFormatter.ofPattern("HH:mm");
 
     /** "06:00–22:00" */
-    public String hours() { return HM.format(openTime) + "–" + HM.format(closeTime); }
+    public String hours() { return DayTime.fmt(openTime) + "–" + DayTime.fmt(closeTime); }
+
+    /** Mở cửa cả ngày (00:00–24:00). */
+    public boolean open24h() { return LocalTime.MIDNIGHT.equals(openTime) && DayTime.isEnd(closeTime); }
 
     /** "Miễn phí" | "80,000 ₫/h" | "150,000 ₫" */
     public String feeText() { return feeText(fee, feeUnit); }

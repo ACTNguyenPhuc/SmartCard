@@ -12,6 +12,7 @@ import com.smartresident.facility.model.BookingDetail;
 import com.smartresident.facility.model.BookingFilter;
 import com.smartresident.facility.model.BookingInput;
 import com.smartresident.facility.model.BookingRow;
+import com.smartresident.facility.model.DayTime;
 import com.smartresident.facility.model.Facility;
 import com.smartresident.facility.model.FacilitySlot;
 import com.smartresident.facility.model.SlotAvailability;
@@ -67,8 +68,8 @@ public class BookingService {
             List<SlotAvailability> out = new ArrayList<>();
             LocalDateTime now = LocalDateTime.now();
             for (FacilitySlot s : slots) {
-                LocalDateTime st = date.atTime(s.startTime());
-                LocalDateTime en = date.atTime(s.endTime());
+                LocalDateTime st = DayTime.at(date, s.startTime());
+                LocalDateTime en = DayTime.at(date, s.endTime());
                 int cap = s.capacity() != null ? s.capacity() : f.capacity();
                 int booked = BookingRepository.bookedPeople(c, facilityId, st, en);
                 int remaining = Math.max(0, cap - booked);
@@ -156,7 +157,7 @@ public class BookingService {
         // thời gian
         LocalDate day = in.start().toLocalDate();
         LocalTime st = in.start().toLocalTime();
-        LocalTime en = in.end().toLocalTime();
+        LocalTime en = DayTime.timeOf(in.end(), day);
         if (st.isBefore(f.openTime()) || en.isAfter(f.closeTime())) {
             throw new AppException(ErrorCode.INVALID_STATE, "Ngoài giờ mở cửa của " + f.name() + " (" + f.hours() + ").");
         }
@@ -276,7 +277,9 @@ public class BookingService {
         if (!in.end().isAfter(in.start())) {
             throw new AppException(ErrorCode.VALIDATION_ERROR, "Giờ kết thúc phải lớn hơn giờ bắt đầu.");
         }
-        if (!in.start().toLocalDate().equals(in.end().toLocalDate())) {
+        boolean endsAtMidnight = in.end().toLocalTime().equals(LocalTime.MIDNIGHT)
+                && in.end().toLocalDate().equals(in.start().toLocalDate().plusDays(1));   // 24:00 của ngày bắt đầu
+        if (!in.start().toLocalDate().equals(in.end().toLocalDate()) && !endsAtMidnight) {
             throw new AppException(ErrorCode.VALIDATION_ERROR, "Booking phải bắt đầu và kết thúc trong cùng một ngày.");
         }
         if (in.note() != null && in.note().length() > 500) {

@@ -28,7 +28,7 @@ final class FacilityFormDialog extends FormDialog {
 
     private JTextField code, name, location, capacity, fee, description;
     private JComboBox<String> type, open, close, feeUnit, status;
-    private JCheckBox walkIn;
+    private JCheckBox walkIn, all24h;
     private FormField fCode, fName, fType, fLocation, fCapacity, fOpen, fClose, fFee, fStatus;
 
     FacilityFormDialog(Component parent, FacilityService svc, Facility editing, List<String> knownTypes) {
@@ -60,7 +60,6 @@ final class FacilityFormDialog extends FormDialog {
         capacity.putClientProperty("JTextField.placeholderText", "40");
         open = PaymentUi.timeCombo(LocalTime.of(0, 0), LocalTime.of(23, 30), 30);
         close = PaymentUi.timeCombo(LocalTime.of(0, 30), LocalTime.of(23, 59), 30);
-        close.addItem("23:59");
         fee = new JTextField();
         fee.putClientProperty("JTextField.placeholderText", "0 = miễn phí");
         feeUnit = new JComboBox<>(new String[]{"PER_USE", "PER_HOUR"});
@@ -76,6 +75,9 @@ final class FacilityFormDialog extends FormDialog {
                 return super.getListCellRendererComponent(l, v + ("MAINTENANCE".equals(v) ? " (bảo trì)" : ""), i, s, f);
             }
         });
+        all24h = new JCheckBox("Mở cửa 24/24 (00:00–24:00)");
+        all24h.setOpaque(false);
+        all24h.addActionListener(e -> apply24h());
         walkIn = new JCheckBox("Cho phép khách vãng lai (walk-in), không cần booking");
         walkIn.setOpaque(false);
         description = new JTextField();
@@ -99,13 +101,15 @@ final class FacilityFormDialog extends FormDialog {
             type.setSelectedItem(editing.type());
             location.setText(editing.location() == null ? "" : editing.location());
             capacity.setText(String.valueOf(editing.capacity()));
-            open.setSelectedItem(PaymentUi.HM.format(editing.openTime()));
-            close.setSelectedItem(PaymentUi.HM.format(editing.closeTime()));
+            open.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(editing.openTime()));
+            close.setSelectedItem(com.smartresident.facility.model.DayTime.fmt(editing.closeTime()));
             fee.setText(editing.fee() == null ? "0" : editing.fee().stripTrailingZeros().toPlainString());
             feeUnit.setSelectedItem(editing.feeUnit() == null ? "PER_USE" : editing.feeUnit());
             walkIn.setSelected(editing.allowWalkIn());
             description.setText(editing.description() == null ? "" : editing.description());
             status.setSelectedItem(editing.status());
+            all24h.setSelected(editing.open24h());
+            apply24h();
         } else {
             open.setSelectedItem("06:00");
             close.setSelectedItem("22:00");
@@ -124,12 +128,25 @@ final class FacilityFormDialog extends FormDialog {
         row(p, c, 1, fType, fLocation);
         row(p, c, 2, fCapacity, fStatus);
         row(p, c, 3, fOpen, fClose);
-        row(p, c, 4, fFee, fUnit);
-        c.gridy = 5; c.gridx = 0; c.gridwidth = 2; c.insets = new Insets(0, 0, 8, 0);
+        c.gridy = 4; c.gridx = 0; c.gridwidth = 2; c.insets = new Insets(0, 0, 8, 0);
+        p.add(all24h, c);
+        row(p, c, 5, fFee, fUnit);
+        c.gridy = 6; c.gridx = 0; c.gridwidth = 2; c.insets = new Insets(0, 0, 8, 0);
         p.add(fDesc, c);
-        c.gridy = 6;
+        c.gridy = 7;
         p.add(walkIn, c);
         return p;
+    }
+
+    /** Tick "24/24": đặt 00:00–24:00 và khóa hai ô giờ. */
+    private void apply24h() {
+        boolean on = all24h.isSelected();
+        if (on) {
+            open.setSelectedItem("00:00");
+            close.setSelectedItem("24:00");
+        }
+        open.setEnabled(!on);
+        close.setEnabled(!on);
     }
 
     private static void row(JPanel p, GridBagConstraints c, int y, JComponent a, JComponent b) {

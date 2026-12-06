@@ -1,6 +1,7 @@
 package com.smartresident.facility.repo;
 
 import com.smartresident.db.Page;
+import com.smartresident.facility.model.DayTime;
 import com.smartresident.facility.model.Facility;
 import com.smartresident.facility.model.FacilityInput;
 import com.smartresident.facility.model.FacilityRow;
@@ -62,8 +63,8 @@ public final class FacilityRepository {
             ps.setString(i++, in.type());
             ps.setString(i++, in.location());
             ps.setInt(i++, in.capacity());
-            ps.setObject(i++, in.openTime());
-            ps.setObject(i++, in.closeTime());
+            DayTime.bind(ps, i++, in.openTime());
+            DayTime.bind(ps, i++, in.closeTime());
             ps.setBigDecimal(i++, in.fee());
             ps.setString(i++, in.feeUnit());
             ps.setBoolean(i++, in.allowWalkIn());
@@ -83,8 +84,8 @@ public final class FacilityRepository {
             ps.setString(i++, in.type());
             ps.setString(i++, in.location());
             ps.setInt(i++, in.capacity());
-            ps.setObject(i++, in.openTime());
-            ps.setObject(i++, in.closeTime());
+            DayTime.bind(ps, i++, in.openTime());
+            DayTime.bind(ps, i++, in.closeTime());
             ps.setBigDecimal(i++, in.fee());
             ps.setString(i++, in.feeUnit());
             ps.setBoolean(i++, in.allowWalkIn());
@@ -179,8 +180,8 @@ public final class FacilityRepository {
                 + "VALUES (?,?,?,?,?) RETURNING " + SLOT_COLS)) {
             ps.setObject(1, facilityId);
             if (in.dayOfWeek() == null) ps.setNull(2, java.sql.Types.SMALLINT); else ps.setInt(2, in.dayOfWeek());
-            ps.setObject(3, in.startTime());
-            ps.setObject(4, in.endTime());
+            DayTime.bind(ps, 3, in.startTime());
+            DayTime.bind(ps, 4, in.endTime());
             if (in.capacity() == null) ps.setNull(5, java.sql.Types.INTEGER); else ps.setInt(5, in.capacity());
             try (ResultSet rs = ps.executeQuery()) { rs.next(); return mapSlot(rs); }
         }
@@ -190,8 +191,8 @@ public final class FacilityRepository {
         try (PreparedStatement ps = c.prepareStatement("UPDATE facility_slot SET day_of_week=?, start_time=?, end_time=?, capacity=? "
                 + "WHERE slot_id=? RETURNING " + SLOT_COLS)) {
             if (in.dayOfWeek() == null) ps.setNull(1, java.sql.Types.SMALLINT); else ps.setInt(1, in.dayOfWeek());
-            ps.setObject(2, in.startTime());
-            ps.setObject(3, in.endTime());
+            DayTime.bind(ps, 2, in.startTime());
+            DayTime.bind(ps, 3, in.endTime());
             if (in.capacity() == null) ps.setNull(4, java.sql.Types.INTEGER); else ps.setInt(4, in.capacity());
             ps.setObject(5, slotId);
             try (ResultSet rs = ps.executeQuery()) { rs.next(); return mapSlot(rs); }

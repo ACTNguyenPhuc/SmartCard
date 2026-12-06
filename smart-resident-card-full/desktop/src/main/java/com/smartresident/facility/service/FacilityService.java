@@ -5,6 +5,7 @@ import com.smartresident.db.Db;
 import com.smartresident.db.Page;
 import com.smartresident.error.AppException;
 import com.smartresident.error.ErrorCode;
+import com.smartresident.facility.model.DayTime;
 import com.smartresident.facility.model.Facility;
 import com.smartresident.facility.model.FacilityInput;
 import com.smartresident.facility.model.FacilityRow;
@@ -226,8 +227,8 @@ public class FacilityService {
         if (!FEE_UNITS.contains(unit)) {
             throw new AppException(ErrorCode.VALIDATION_ERROR, "Đơn vị phí phải là PER_USE hoặc PER_HOUR.");
         }
-        return new FacilityInput(code, name, type, location, in.capacity(), open.withSecond(0).withNano(0),
-                close.withSecond(0).withNano(0), fee, unit, in.allowWalkIn(),
+        return new FacilityInput(code, name, type, location, in.capacity(), DayTime.norm(open),
+                DayTime.norm(close), fee, unit, in.allowWalkIn(),
                 in.description() == null || in.description().isBlank() ? null : in.description().trim(), in.status());
     }
 
