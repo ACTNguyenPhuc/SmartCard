@@ -51,7 +51,7 @@ public final class SimulatedCardTransport implements CardTransport {
 
     private static final Logger LOG = Logger.getLogger("com.smartresident.card.sim");
     private static final int MAGIC = 0x53524353; // "SRCS"
-    private static final int FILE_VERSION = 1;
+    private static final int FILE_VERSION = 2;   // 2: thêm ảnh chân dung (đọc được cả tệp bản 1)
     private static final int PBKDF2_ITERATIONS = 10_000;
 
     /** Dữ liệu bền của thẻ (mô phỏng EEPROM). */
@@ -71,6 +71,14 @@ public final class SimulatedCardTransport implements CardTransport {
         byte[] pinHash;
         byte[] pukSalt;
         byte[] pukHash;
+        // ảnh chân dung (mô phỏng applet): photo là vùng đã cấp phát (EEPROM), photoLen > 0 khi ảnh hợp lệ
+        byte[] photo;
+        int photoLen;
+        byte[] photoTag = new byte[Apdu.PHOTO_TAG_LEN];
+        boolean photoUploading;
+        int photoExpect;
+        int photoWritten;
+        byte[] photoExpectTag = new byte[Apdu.PHOTO_TAG_LEN];
 
         boolean hasKey() { return privateKey != null; }
     }
@@ -87,6 +95,8 @@ public final class SimulatedCardTransport implements CardTransport {
     private long epoch;
     private int removeCountdown = -1;
     private boolean dirty;
+    /** Bộ nhớ bền còn trống (byte) khi chưa cấp phát ảnh — mô phỏng EEPROM của thẻ; chỉnh được để thử trường hợp hết bộ nhớ. */
+    private int persistentMemory = 12 * 1024;
     private volatile String writeError;
     private volatile String loadError;
 
@@ -171,6 +181,11 @@ public final class SimulatedCardTransport implements CardTransport {
         }
         fireChanged();
     }
+
+    /** Đặt tổng bộ nhớ bền còn trống (byte) của thẻ ảo khi chưa có ảnh; dùng để thử cảnh báo "không đủ bộ nhớ". */
+    public synchronized void setPersistentMemory(int bytes) { this.persistentMemory = Math.max(0, bytes); }
+
+    public synchronized int persistentMemory() { return persistentMemory; }
 
     public synchronized boolean isCardInserted() { return inserted; }
 
@@ -272,6 +287,7 @@ public final class SimulatedCardTransport implements CardTransport {
         int cla = apdu[0] & 0xFF;
         int ins = apdu[1] & 0xFF;
         int p1 = apdu[2] & 0xFF;
+        int p2 = apdu[3] & 0xFF;
         byte[] data = new byte[0];
         if (apdu.length > 5) {
             int lc = apdu[4] & 0xFF;
@@ -305,6 +321,12 @@ public final class SimulatedCardTransport implements CardTransport {
                 }
                 case Apdu.INS_PERSONALIZE -> personalize(data);
                 case Apdu.INS_SET_CARD_STATE -> setCardState(p1, data);
+                case Apdu.INS_GET_PHOTO_INFO -> noData(data) ? photoInfo() : sw(Apdu.SW_WRONG_LENGTH);
+                case Apdu.INS_PHOTO_BEGIN -> photoBegin(data);
+                case Apdu.INS_PHOTO_WRITE -> photoWrite((p1 << 8) | p2, data);
+                case Apdu.INS_PHOTO_COMMIT -> noData(data) ? photoCommit() : sw(Apdu.SW_WRONG_LENGTH);
+                case Apdu.INS_PHOTO_READ -> photoRead((p1 << 8) | p2);
+                case Apdu.INS_PHOTO_DELETE -> noData(data) ? photoDelete() : sw(Apdu.SW_WRONG_LENGTH);
                 default -> sw(Apdu.SW_INS_NOT_SUPPORTED);
             };
         } finally {
@@ -526,6 +548,130 @@ public final class SimulatedCardTransport implements CardTransport {
 
     // ------------------------------------------------------------------ tiện ích nội bộ
 
+    // ---- ảnh chân dung: cùng quy tắc với applet (xem SmartResidentApplet) ----
+
+    private int photoFree() { return Math.max(0, persistentMemory - (card.photo == null ? 0 : card.photo.length)); }
+
+    private byte[] photoInfo() {
+        CardData c = card;
+        byte[] r = new byte[Apdu.PHOTO_INFO_LEN];
+        r[0] = (byte) ((c.photoLen > 0 ? 1 : 0) | (c.photoUploading ? 2 : 0));
+        r[1] = (byte) (c.photoLen >> 8);
+        r[2] = (byte) c.photoLen;
+        if (c.photoLen > 0) {
+            System.arraycopy(c.photoTag, 0, r, 3, Apdu.PHOTO_TAG_LEN);
+        }
+        int cap = c.photo == null ? 0 : c.photo.length;
+        int free = Math.min(photoFree(), 0x7FFF);
+        r[11] = (byte) (cap >> 8);
+        r[12] = (byte) cap;
+        r[13] = (byte) (free >> 8);
+        r[14] = (byte) free;
+        r[15] = (byte) (Apdu.PHOTO_MAX >> 8);
+        r[16] = (byte) Apdu.PHOTO_MAX;
+        return ok(r);
+    }
+
+    private byte[] photoWritable() {
+        if (!pinUsable()) {
+            return sw(Apdu.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        return pinVerified ? null : sw(Apdu.SW_SECURITY_NOT_SATISFIED);
+    }
+
+    private byte[] photoBegin(byte[] d) {
+        byte[] err = photoWritable();
+        if (err != null) {
+            return err;
+        }
+        if (d.length != 2 + Apdu.PHOTO_TAG_LEN) {
+            return sw(Apdu.SW_WRONG_LENGTH);
+        }
+        int len = ((d[0] & 0xFF) << 8) | (d[1] & 0xFF);
+        if (len < 1 || len > Apdu.PHOTO_MAX) {
+            return sw(Apdu.SW_WRONG_DATA);
+        }
+        CardData c = card;
+        if (c.photo == null || c.photo.length < len) {
+            if (photoFree() < len + Apdu.PHOTO_RESERVE) {
+                return sw(Apdu.SW_FILE_FULL);
+            }
+            c.photo = new byte[len];   // vùng cũ (nếu có) được giải phóng (mô phỏng requestObjectDeletion)
+        }
+        c.photoLen = 0;
+        c.photoUploading = true;
+        c.photoExpect = len;
+        c.photoWritten = 0;
+        System.arraycopy(d, 2, c.photoExpectTag, 0, Apdu.PHOTO_TAG_LEN);
+        dirty = true;
+        return sw(Apdu.SW_OK);
+    }
+
+    private byte[] photoWrite(int offset, byte[] d) {
+        byte[] err = photoWritable();
+        if (err != null) {
+            return err;
+        }
+        CardData c = card;
+        if (!c.photoUploading) {
+            return sw(Apdu.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (d.length < 1 || offset != c.photoWritten || offset + d.length > c.photoExpect) {
+            return sw(Apdu.SW_WRONG_DATA);
+        }
+        System.arraycopy(d, 0, c.photo, offset, d.length);
+        c.photoWritten += d.length;
+        return sw(Apdu.SW_OK);
+    }
+
+    private byte[] photoCommit() throws GeneralSecurityException {
+        byte[] err = photoWritable();
+        if (err != null) {
+            return err;
+        }
+        CardData c = card;
+        if (!c.photoUploading || c.photoWritten != c.photoExpect) {
+            return sw(Apdu.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        byte[] h = MessageDigest.getInstance("SHA-256").digest(Arrays.copyOf(c.photo, c.photoExpect));
+        c.photoUploading = false;
+        dirty = true;
+        if (!MessageDigest.isEqual(Arrays.copyOf(h, Apdu.PHOTO_TAG_LEN), c.photoExpectTag)) {
+            return sw(Apdu.SW_WRONG_DATA);   // ảnh hỏng khi truyền: không công bố
+        }
+        c.photoLen = c.photoExpect;
+        System.arraycopy(c.photoExpectTag, 0, c.photoTag, 0, Apdu.PHOTO_TAG_LEN);
+        return sw(Apdu.SW_OK);
+    }
+
+    private byte[] photoRead(int offset) {
+        CardData c = card;
+        if (c.photoLen <= 0) {
+            return sw(Apdu.SW_NOT_FOUND);
+        }
+        if (offset >= c.photoLen) {
+            return sw(Apdu.SW_WRONG_DATA);
+        }
+        int n = Math.min(Apdu.PHOTO_CHUNK + 40, c.photoLen - offset);   // applet trả tối đa 240 byte mỗi lần
+        return ok(Arrays.copyOfRange(c.photo, offset, offset + n));
+    }
+
+    private byte[] photoDelete() {
+        byte[] err = photoWritable();
+        if (err != null) {
+            return err;
+        }
+        CardData c = card;
+        c.photo = null;   // giải phóng vùng nhớ
+        c.photoLen = 0;
+        c.photoUploading = false;
+        c.photoExpect = 0;
+        c.photoWritten = 0;
+        Arrays.fill(c.photoTag, (byte) 0);
+        dirty = true;
+        return sw(Apdu.SW_OK);
+    }
+
     private static boolean allZero(byte[] b, int off, int len) {
         for (int i = off; i < off + len; i++) {
             if (b[i] != 0) {
@@ -673,6 +819,15 @@ public final class SimulatedCardTransport implements CardTransport {
             out.write(c.pukSalt);
             out.write(c.pukHash);
         }
+        // v2: ảnh chân dung (chỉ ảnh đã commit; phiên ghi dở không được lưu)
+        boolean hasPhoto = c.photoLen > 0 && c.photo != null;
+        out.writeBoolean(hasPhoto);
+        if (hasPhoto) {
+            out.writeShort(c.photoLen);
+            out.writeShort(c.photo.length);
+            out.write(c.photoTag);
+            out.write(c.photo, 0, c.photo.length);
+        }
         out.flush();
         return bos.toByteArray();
     }
@@ -683,8 +838,12 @@ public final class SimulatedCardTransport implements CardTransport {
             return null;
         }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(Files.readAllBytes(file)))) {
-            if (in.readInt() != MAGIC || in.readUnsignedByte() != FILE_VERSION) {
+            if (in.readInt() != MAGIC) {
                 throw new IOException("sai định dạng");
+            }
+            int version = in.readUnsignedByte();
+            if (version != 1 && version != FILE_VERSION) {
+                throw new IOException("sai phiên bản");
             }
             CardData c = new CardData();
             c.state = in.readUnsignedByte();
@@ -710,6 +869,19 @@ public final class SimulatedCardTransport implements CardTransport {
                 c.privateKey = KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(c.privateKeyPkcs8));
             } else if (c.state != Apdu.STATE_BLANK) {
                 throw new IOException("thẻ đã cá thể hóa nhưng thiếu khóa");
+            }
+            if (version >= 2 && in.readBoolean()) {
+                int len = in.readUnsignedShort();
+                int cap = in.readUnsignedShort();
+                if (len < 1 || len > Apdu.PHOTO_MAX || cap < len || cap > Apdu.PHOTO_MAX) {
+                    throw new IOException("ảnh ngoài miền");
+                }
+                c.photoLen = len;
+                c.photoTag = in.readNBytes(Apdu.PHOTO_TAG_LEN);
+                c.photo = in.readNBytes(cap);
+                if (c.photoTag.length != Apdu.PHOTO_TAG_LEN || c.photo.length != cap) {
+                    throw new IOException("ảnh bị cắt cụt");
+                }
             }
             if (c.cardId.length != 16 || c.keyId.length != 16
                     || (c.hasKey() && (c.publicRaw.length != 65 || c.pinHash.length != 32 || c.pukHash.length != 32))) {

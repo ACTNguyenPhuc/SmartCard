@@ -983,7 +983,28 @@ public class CardIssueWizardDialog extends JDialog {
         for (int i = 0; i < 10; i++) stepper.setStatus(i, IssueStepper.Status.DONE);
         note("✓ Bước 10: Thẻ " + r.cardNumber() + " đã ACTIVE");
         renderStep(RESULT);
+        syncPhotoAfterIssue();
         try { onSuccess.accept(r); } catch (RuntimeException ignored) { /* callback của màn hình không được làm hỏng wizard */ }
+    }
+
+    /**
+     * Thẻ vừa cấp xong (PIN chủ thẻ vừa đặt, phiên PIN còn hiệu lực): nếu cư dân đã có ảnh trong CSDL thì ghi luôn lên thẻ.
+     * Best-effort — thất bại không ảnh hưởng việc cấp thẻ; nhân viên có thể ghi lại ở chi tiết cư dân.
+     */
+    private void syncPhotoAfterIssue() {
+        if (previewMode || session == null) return;
+        final java.util.UUID rid = session.residentId();
+        final com.smartresident.photo.CardPhotoService cps = new com.smartresident.photo.CardPhotoService();
+        Async.run(() -> {
+            com.smartresident.photo.ResidentPhoto.Meta m = new com.smartresident.photo.ResidentPhotoService().meta(rid);
+            return m == null ? null : cps.syncToCard(rid, null);
+        }, res -> {
+            if (res != null) {
+                note("✓ Đã ghi ảnh chân dung lên thẻ (" + res.photoBytes() + " byte)");
+                Toaster.success(this, "Đã ghi ảnh chân dung lên thẻ");
+            }
+        }, e -> Toaster.warn(this, "Thẻ đã cấp nhưng chưa ghi được ảnh: " + e.getMessage()
+                + " Có thể ghi lại ở chi tiết cư dân (\"Ghi ảnh lên thẻ\")."));
     }
 
     // ------------------------------------------------------------------ đóng / hủy

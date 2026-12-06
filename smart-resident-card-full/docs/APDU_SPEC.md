@@ -29,12 +29,26 @@ Nguồn: Đặc tả SRC-SRS-001 mục 7. Tài liệu này chốt chi tiết d�
 | 50 | RESET_SESSION | – | – | Xóa pinVerified. Luôn `9000`. |
 | 60 | PERSONALIZE | `card_id[16] ‖ key_id[16] ‖ pinLen[1] ‖ pin ‖ puk[8]` | – | Chỉ khi state=BLANK (`6985` nếu đã cá thể hóa). Ghi card_id/key_id, đặt PIN+PUK, **sinh cặp khóa trên thẻ**, state=INITIALIZED, flags.PIN_MUST_CHANGE=1. |
 | 61 | SET_CARD_STATE | P1 = state mới (`02` ACTIVE hoặc `03` BLOCKED); data `pukLen[1] ‖ puk` | – | Cần PUK (admin proof) đúng, không hard-code. ACTIVE chỉ từ INITIALIZED/BLOCKED; PUK sai `63Cx`. |
+| 70 | GET_PHOTO_INFO | – | `flags[1] ‖ len[2] ‖ tag[8] ‖ capacity[2] ‖ freeMem[2] ‖ maxPhoto[2]` (17 byte). flags: bit0 = đã có ảnh, bit1 = đang ghi dở. `tag` = 8 byte đầu SHA-256(ảnh); `freeMem` = `JCSystem.getAvailableMemory(PERSISTENT)` (tối đa 32767) | Không cần PIN. |
+| 71 | PHOTO_BEGIN | `len[2] ‖ tag[8]` | – | Cần PIN (`6982`). `len` 1..3072 (`6A80`). Ảnh cũ bị xóa; vùng nhớ cũ đủ lớn thì dùng lại, không thì cấp phát mới. Thiếu bộ nhớ bền: `6A84` (không đổi gì). |
+| 72 | PHOTO_WRITE | P1P2 = offset; data 1..200 byte | – | Cần PIN và đã BEGIN. Offset phải nối tiếp đúng vị trí đã ghi, không vượt `len` (`6A80`). Chia nhiều APDU, mỗi lệnh ≤ 200 byte. |
+| 73 | PHOTO_COMMIT | – | – | Cần PIN. Phải đã ghi đủ `len`; thẻ tự tính SHA-256 và so với `tag` (sai → `6A80`, ảnh bị bỏ). |
+| 74 | PHOTO_READ | P1P2 = offset; Le | ≤ 240 byte ảnh | Không cần PIN. Chưa có ảnh: `6A82`. |
+| 75 | PHOTO_DELETE | – | – | Cần PIN. Ghi đè 0 rồi bỏ vùng nhớ để giải phóng bộ nhớ bền. |
 
 CLA sai → `6E00`; INS lạ → `6D00`; lỗi khác → `6F00`.
 
+### Ảnh chân dung trên thẻ (INS 70–75)
+
+- Nội dung: JPEG **64×64 px, thang xám**, thường ~1–1,5 KB, tối đa **3072 byte**. Bản đầy đủ nằm ở PostgreSQL (`resident_photo`), thẻ chỉ giữ bản tối giản.
+- Quy trình ghi (desktop `CardService.writePhoto`): `GET_PHOTO_INFO` → máy **kiểm tra bộ nhớ trống trước** (đủ nếu `len ≤ capacity` — dùng lại vùng cũ — hoặc `freeMem ≥ len + 256` byte dự phòng; thiếu thì báo lỗi, không gửi gì) → `VERIFY_PIN` → `PHOTO_BEGIN` → `PHOTO_WRITE` × ⌈len/200⌉ → `PHOTO_COMMIT` → `GET_PHOTO_INFO` đối chiếu `len` và `tag`.
+- Ghi dở (rút thẻ giữa chừng) không để lại ảnh hỏng: ảnh cũ đã bị xóa ở BEGIN, ảnh mới chỉ có hiệu lực sau COMMIT với hash đúng; `flags.bit1` báo trạng thái ghi dở và ghi lại từ BEGIN.
+- Ảnh giống hệt ảnh trên thẻ (cùng `tag`) thì desktop **không ghi lại** để tiết kiệm số lần ghi EEPROM.
+- Thêm SW: `6A84` không đủ bộ nhớ bền.
+
 ## Status word (mục 7.4)
 
-`9000` OK · `6700` sai độ dài · `6982` chưa thỏa bảo mật (chưa PIN) · `6983` phương thức xác thực bị khóa · `6985` điều kiện không thỏa · `6A80` dữ liệu sai · `6A82` không có đối tượng · `6D00` INS lạ · `6E00` CLA lạ · `63Cx` sai, còn x lần · `6F00` lỗi không xác định.
+`9000` OK · `6A84` không đủ bộ nhớ (ghi ảnh) · `6700` sai độ dài · `6982` chưa thỏa bảo mật (chưa PIN) · `6983` phương thức xác thực bị khóa · `6985` điều kiện không thỏa · `6A80` dữ liệu sai · `6A82` không có đối tượng · `6D00` INS lạ · `6E00` CLA lạ · `63Cx` sai, còn x lần · `6F00` lỗi không xác định.
 
 ## Payload ký (TLV nhị phân, version hóa) — mục 7.5
 

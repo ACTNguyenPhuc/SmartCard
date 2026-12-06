@@ -14,6 +14,10 @@ import com.smartresident.resident.service.ApartmentService;
 import com.smartresident.resident.service.ResidentService;
 import com.smartresident.ui.components.Dialogs;
 import com.smartresident.ui.components.FormField;
+import com.smartresident.ui.components.PhotoPicker;
+import com.smartresident.photo.PhotoCodec;
+import com.smartresident.photo.ResidentPhoto;
+import com.smartresident.photo.ResidentPhotoService;
 import com.smartresident.ui.util.Async;
 
 import javax.swing.*;
@@ -48,6 +52,10 @@ final class ResidentFormDialog extends ResidentBaseDialog {
     private final ApartmentService apartments;
     private final List<Building> buildings;
     private final ResidentDetail existing;
+    private final ResidentPhotoService photos = new ResidentPhotoService();
+    private PhotoPicker picker;
+    private boolean photoChanged, photoAdded;
+    private String photoNote;
     private ResidentRow saved;
     private boolean confirmCard;
     private ResidentInput lastInput;
@@ -73,6 +81,15 @@ final class ResidentFormDialog extends ResidentBaseDialog {
 
     /** Hàng vừa lưu (null nếu chưa lưu / hủy). */
     ResidentRow saved() { return saved; }
+
+    /** Ảnh chân dung vừa được thêm/đổi/xóa trong lần lưu này. */
+    boolean photoChanged() { return photoChanged; }
+
+    /** Ảnh vừa lưu là ảnh mới (thêm/đổi), không phải xóa. */
+    boolean photoAdded() { return photoAdded; }
+
+    /** Cảnh báo nếu hồ sơ đã lưu nhưng ảnh chưa lưu được (null = không có). */
+    String photoNote() { return photoNote; }
 
     // ------------------------------------------------------------------ dựng form
 
@@ -138,6 +155,10 @@ final class ResidentFormDialog extends ResidentBaseDialog {
         cell(grid, fRelation, 0, 4);
         cell(grid, fStatus, 1, 4);
 
+        picker = new PhotoPicker(msg -> { if (msg == null) clearMessage(); else showError(msg); }, this::repackLater);
+        picker.setBorder(BorderFactory.createEmptyBorder(0, 0, 14, 0));
+        if (existing != null) loadExistingPhoto(existing.resident().id());
+
         cBuilding.addActionListener(e -> onBuildingChanged());
         if (existing != null && existing.apartment() != null) {
             Apartment a = existing.apartment();
@@ -155,7 +176,26 @@ final class ResidentFormDialog extends ResidentBaseDialog {
                 cApt.setSelectedIndex(1);
             }
         }
-        return grid;
+        JPanel body = new JPanel(new BorderLayout());
+        body.setOpaque(false);
+        body.add(picker, BorderLayout.NORTH);
+        body.add(grid, BorderLayout.CENTER);
+        return body;
+    }
+
+    /** Nạp ảnh đang có của cư dân (nền) vào khối chọn ảnh. */
+    private void loadExistingPhoto(UUID residentId) {
+        Async.run(() -> {
+            ResidentPhoto p = photos.get(residentId);
+            if (p == null) return null;
+            return new Object[]{p, PhotoCodec.decode(p.fullData()), PhotoPicker.decodeQuiet(p.cardData())};
+        }, res -> {
+            if (res == null || picker.changed()) return;
+            ResidentPhoto p = (ResidentPhoto) res[0];
+            String info = p.width() + "×" + p.height() + " px • " + PhotoPicker.kb(p.byteSize()) + " • cập nhật " + ResidentUiKit.dateTime(p.updatedAt());
+            String cardText = PhotoPicker.kb(p.cardData().length) + " • 64×64 xám";
+            picker.setExisting((java.awt.image.BufferedImage) res[1], (java.awt.image.BufferedImage) res[2], info, cardText);
+        }, e -> { /* không có quyền/không tải được ảnh: form vẫn dùng bình thường */ });
     }
 
     private static void cell(JPanel grid, FormField f, int col, int row) {
@@ -299,8 +339,19 @@ final class ResidentFormDialog extends ResidentBaseDialog {
     private void save() {
         final ResidentInput in = lastInput;
         final boolean confirm = confirmCard;
-        runAsync(() -> existing == null ? residents.create(in) : residents.update(existing.resident().id(), in, confirm),
-                row -> saved = row);
+        final PhotoCodec.Processed newPhoto = picker.pending();
+        final boolean removePhoto = picker.removeRequested();
+        runAsync(() -> {
+            ResidentRow row = existing == null ? residents.create(in) : residents.update(existing.resident().id(), in, confirm);
+            // hồ sơ đã lưu: lỗi ảnh KHÔNG được làm form báo lỗi (nếu không người dùng bấm Lưu lại sẽ tạo trùng cư dân)
+            try {
+                if (newPhoto != null) { photos.save(row.id(), newPhoto); photoChanged = true; photoAdded = true; }
+                else if (removePhoto) { photoChanged = photos.remove(row.id()); }
+            } catch (AppException pe) {
+                photoNote = "Đã lưu hồ sơ nhưng chưa lưu được ảnh: " + pe.getMessage();
+            }
+            return row;
+        }, row -> saved = row);
     }
 
     @Override protected void afterAsyncError(AppException e) {

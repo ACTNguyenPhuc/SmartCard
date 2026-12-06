@@ -1,6 +1,6 @@
 # Build applet, bat Java Card Simulator (jcsw.exe), nap CAP va chay bo kiem thu APDU (sim-test\apdutest\ApduTest.java).
 # Dung:  powershell -ExecutionPolicy Bypass -File tools\run-sim-test.ps1
-param([int]$Port = 9025, [string]$Jdk = "C:\Program Files\Java\jdk-21")
+param([int]$Port = 9027, [string]$Jdk = "C:\Program Files\Java\jdk-21")
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Full = Split-Path -Parent $Here

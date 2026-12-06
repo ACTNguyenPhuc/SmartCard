@@ -74,6 +74,7 @@ public class CardVerifyScreen extends ScreenPanel {
     private final JButton btnClear = Buttons.secondary("Hủy");
     private final JButton btnChangePin = Buttons.secondary("Đổi PIN", "key");
     private final JButton btnPresence = Buttons.secondary("Kiểm tra hiện diện thẻ", "id-card");
+    private final JButton btnCardData = Buttons.secondary("Xem thông tin thẻ", "eye");
     private final javax.swing.Timer countdown;
     private final JLabel remaining = new JLabel();
 
@@ -113,7 +114,14 @@ public class CardVerifyScreen extends ScreenPanel {
         btnClear.addActionListener(e -> doCancel());
         btnChangePin.addActionListener(e -> doChangePin());
         btnPresence.addActionListener(e -> doPresence());
+        btnCardData.addActionListener(e -> { if (!busy && btnCardData.isEnabled()) CardDataDialog.open(this); });
         render();
+    }
+
+    /** Biến thể chụp ảnh: {@code card-data} = hộp thoại "Thông tin lưu trên thẻ" với dữ liệu mẫu (không đụng thẻ). */
+    public Object shotVariant(String v) {
+        if ("card-data".equals(v)) return CardDataDialog.build(this, CardDataDialog.sample()).prepare();
+        return null;
     }
 
     @Override public String title() { return "Xác thực thẻ"; }
@@ -140,6 +148,13 @@ public class CardVerifyScreen extends ScreenPanel {
         box.add(Box.createVerticalStrut(4));
         infoBox.setAlignmentX(Component.LEFT_ALIGNMENT);
         box.add(infoBox);
+        box.add(Box.createVerticalStrut(14));
+        JPanel dataRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        dataRow.setOpaque(false);
+        dataRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        dataRow.add(btnCardData);
+        box.add(dataRow);
+        box.add(note("Hiển thị dữ liệu đang lưu trên chip; PIN/PUK/khóa riêng không đọc được, các mã định danh được che.", 6));
         card.add(wrapScroll(box), BorderLayout.CENTER);
         return card;
     }
@@ -413,6 +428,7 @@ public class CardVerifyScreen extends ScreenPanel {
         pin.setEnabled(canPin);
         btnAuth.setEnabled(canPin && snap != null);
         btnPresence.setEnabled(ready && !busy && snap != null && !snap.info().isBlank());
+        btnCardData.setEnabled(ready && !busy && snap != null);
         btnChangePin.setEnabled(ready && !busy && active && !pinLocked);
         btnClear.setEnabled(!busy);
         int shown = retriesHint >= 0 ? retriesHint : tries;

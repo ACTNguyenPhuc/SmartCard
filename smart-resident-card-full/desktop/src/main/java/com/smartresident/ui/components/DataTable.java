@@ -74,6 +74,17 @@ public class DataTable extends JPanel {
     // ---------- API ----------
     public JTable table() { return table; }
 
+    /** Bảng nằm trong khung cuộn của màn khác (vd Dashboard): không nuốt con lăn chuột, để khung ngoài cuộn. */
+    public DataTable wheelToParent() {
+        scroll.setWheelScrollingEnabled(false);
+        for (java.awt.event.MouseWheelListener l : scroll.getMouseWheelListeners()) scroll.removeMouseWheelListener(l);
+        scroll.addMouseWheelListener(e -> {   // chuyển nguyên sự kiện lên cha (FlatLaf vẫn tự gắn listener nuốt con lăn)
+            Container p = scroll.getParent();
+            if (p != null) p.dispatchEvent(SwingUtilities.convertMouseEvent(scroll, e, p));
+        });
+        return this;
+    }
+
     /** Định nghĩa lại cột (xóa dữ liệu). */
     public DataTable setColumns(String... columns) {
         setModel(new DefaultTableModel(columns, 0) {

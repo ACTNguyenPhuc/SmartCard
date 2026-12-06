@@ -35,13 +35,13 @@ Dữ liệu demo (tiếng Việt, thời gian tương đối theo `CURRENT_DATE`
 > **Thẻ seed là thẻ "giả"**: public key là cặp ECDSA P-256 sinh thật (SPKI DER + fingerprint đúng) nhưng **private key đã bị hủy** → thẻ seed không ký được challenge; chữ ký trong `signature_record` của seed chỉ là placeholder. Để thử luồng thẻ thật hãy cấp thẻ mới bằng wizard "Phát hành thẻ" + reader Simulator.
 > Mỗi cư dân chỉ có tối đa một thẻ "đang sống" (PREPARING/PENDING/ACTIVE/BLOCKED) — muốn cấp thẻ mới cho người đã có thẻ ACTIVE phải thu hồi thẻ cũ (REVOKED) trước.
 
-## 3. Danh sách bảng (28 bảng + 1 view)
+## 3. Danh sách bảng (29 bảng + 1 view)
 
 | Nhóm | Bảng | Ghi chú chính |
 |---|---|---|
 | Security | `app_user`, `app_role`, `permission`, `user_role`, `role_permission` | `user_role` n-n (UI dùng 1 role chính) |
 | Security | `user_role_history`, `user_session`, `app_setting`, `signature_record` | lịch sử gán role (bất biến), phiên đăng nhập, cấu hình UI-15, bằng chứng chữ ký |
-| Resident | `building`, `apartment`, `resident` | |
+| Resident | `building`, `apartment`, `resident`, `resident_photo` | `resident_photo`: ảnh đầy đủ (BYTEA ≤ 5 MB) + bản 64×64 xám JPEG ghi lên thẻ (`card_data` ≤ 3072 B) + dấu đã ghi lên thẻ nào/khi nào; PK = `resident_id`. Nâng cấp DB cũ: `psql -f database/resident_photo.sql` (ứng dụng cũng tự tạo bảng khi lưu ảnh đầu tiên) |
 | Card | `resident_card`, `card_key`, `card_challenge`, `card_status_history` | lịch sử vòng đời thẻ (bất biến) |
 | Facility | `facility`, `facility_slot`, `facility_booking`, `facility_usage` | |
 | Wallet | `wallet_account`, `wallet_transaction` | ledger bất biến |

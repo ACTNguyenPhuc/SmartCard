@@ -40,6 +40,9 @@ import java.util.regex.Pattern;
 public class ResidentService {
 
     public static final Set<String> STATUSES = Set.of("ACTIVE", "INACTIVE", "SUSPENDED");
+    /** Giá trị hợp lệ của bộ lọc trạng thái thẻ (cộng "NONE" = chưa có thẻ). */
+    static final Set<String> CARD_FILTERS = Set.of("PREPARING", "PENDING", "ACTIVE", "BLOCKED", "REVOKED", "PERSONALIZATION_FAILED",
+            ResidentFilter.NO_CARD);
 
     private static final Pattern CODE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{2,19}");
     private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[^@\\s]+");
@@ -265,7 +268,12 @@ public class ResidentService {
         if (st != null && !STATUSES.contains(st.toUpperCase())) {
             throw new AppException(ErrorCode.VALIDATION_ERROR, "Trạng thái lọc không hợp lệ.");
         }
-        return new ResidentFilter(SqlUtil.trimToNull(f.keyword()), st, f.buildingId(), f.apartmentId());
+        String cs = SqlUtil.trimToNull(f.cardStatus());
+        if (cs != null) {
+            cs = cs.toUpperCase();
+            if (!CARD_FILTERS.contains(cs)) throw new AppException(ErrorCode.VALIDATION_ERROR, "Trạng thái thẻ lọc không hợp lệ.");
+        }
+        return new ResidentFilter(SqlUtil.trimToNull(f.keyword()), st, f.buildingId(), f.apartmentId(), cs);
     }
 
     private static int clampLimit(int limit) { return limit <= 0 ? 20 : Math.min(limit, 100); }

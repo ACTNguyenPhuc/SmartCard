@@ -26,13 +26,13 @@ powershell -ExecutionPolicy Bypass -File tools\build-applet.ps1 -Api 3.2.0 -Targ
 
 - JDK 17–21 (mặc định `JAVA_HOME`, rồi `C:\Program Files\Java\jdk-21`). `javac --release 8` (converter Java Card 3.0.x chỉ đọc class file ≤ Java 8/10).
 - SDK lấy từ `..\SDK` (`lib\api_classic-<ver>.jar`, `bin\converter.bat`). API 3.0.5 đủ: `KeyPair.ALG_EC_FP`, `Signature.ALG_ECDSA_SHA_256`, `MessageDigest.ALG_SHA_256`, `OwnerPIN`, `ECKey.setFieldFP/setA/setB/setG/setR/setK`.
-- Kết quả: `applet\out\cap\smartresident\javacard\smartresident.cap` (~18 KB), `.exp`, `.jca`.
+- Kết quả: `applet\out\cap\smartresident\javacard\smartresident.cap` (~22 KB), `.exp`, `.jca`.
 - Chỉ kiểm tra biên dịch (không convert): `javac -encoding UTF-8 --release 8 -cp ..\SDK\lib\api_classic-3.0.5.jar -d applet\out\classes applet\src\smartresident\SmartResidentApplet.java`.
 
 ## Nạp và chạy
 
 **Simulator (JCDK) — kiểm thử tự động:** `powershell -ExecutionPolicy Bypass -File tools\run-sim-test.ps1`
-(bật `SDK\runtime\bin\jcsw.exe -p=9025`, nạp CAP bằng AMService/GP2.2 với khóa SCP03 trong `SDK\samples\client.config.properties`, chạy ~70 kiểm tra, gỡ applet, tắt simulator; mã thoát 0 nếu đạt hết).
+(bật `SDK\runtime\bin\jcsw.exe -p=9027`, nạp CAP bằng AMService/GP2.2 với khóa SCP03 trong `SDK\samples\client.config.properties`, chạy ~70 kiểm tra, gỡ applet, tắt simulator; mã thoát 0 nếu đạt hết).
 
 **Simulator qua Eclipse:** Java Card View → Start `Java_Card_Simulator_1` → Connect → Load `smartresident.cap` → Install (applet AID `F0535243415244 01`, lớp `smartresident.SmartResidentApplet`); sau đó cài driver PC/SC của JCDK để desktop thấy reader — xem `../../smart-resident-card/README.md` mục 2b.
 
@@ -60,7 +60,14 @@ Khóa ISD tùy thẻ (`--key` / `--key-enc/--key-mac/--key-dek`). Nếu thẻ ch
 | 50 | RESET_SESSION | – | – | 9000 |
 | 60 | PERSONALIZE | `card_id key_id pinLen pin puk[8]` | – | 6985 (≠ BLANK), 6A80, 6700 |
 | 61 | SET_CARD_STATE | P1=02/03, `pukLen puk` | – | 63Cx, 6983, 6985, 6A80 |
+| 70 | GET_PHOTO_INFO | – | `flags len[2] tag[8] capacity[2] freeMem[2] maxPhoto[2]` (17 B) | 9000 |
+| 71 | PHOTO_BEGIN | `len[2] tag[8]` | – | 6982 (chưa PIN), 6A80, **6A84 (thiếu bộ nhớ)** |
+| 72 | PHOTO_WRITE | P1P2=offset, data ≤ 200 B | – | 6982, 6A80 (offset lệch) |
+| 73 | PHOTO_COMMIT | – | – | 6982, 6A80 (SHA-256 không khớp tag) |
+| 74 | PHOTO_READ | P1P2=offset, Le | ≤ 240 B ảnh | 6A82 (chưa có ảnh) |
+| 75 | PHOTO_DELETE | – | – | 6982 |
 
+Ảnh chân dung: JPEG 64×64 xám ≤ 3072 B, vùng nhớ bền cấp phát theo nhu cầu (CAP không tốn bộ nhớ ảnh khi chưa có ảnh); ghi lại ảnh dùng lại vùng cũ nếu đủ chỗ. **Thẻ đã nạp applet bản cũ phải nạp lại CAP mới** thì mới có INS 70–75 (bản cũ trả `6D00`).
 Trạng thái: 00 BLANK → (PERSONALIZE) 01 INITIALIZED → (SET_CARD_STATE 02) 02 ACTIVE ⇄ 03 BLOCKED (cũng từ INITIALIZED). Cờ bit0 `PIN_MUST_CHANGE`.
 
 ## Quyết định cài đặt / độ lệch nhỏ so với spec (chỗ spec chưa nói rõ)
@@ -83,7 +90,7 @@ Trạng thái: 00 BLANK → (PERSONALIZE) 01 INITIALIZED → (SET_CARD_STATE 02)
 - **APDU chứa PIN/PUK ở dạng rõ** (không secure messaging / PIN-pad) — chỉ chấp nhận cho đồ án (spec 6.5).
 - Không có xác thực quản trị riêng: PUK đóng vai "admin proof" cho UNBLOCK_PIN và SET_CARD_STATE; PERSONALIZE không cần xác thực nào (ai SELECT thẻ BLANK đều cá thể hóa được) — thẻ thật cần GP secure channel / khóa phát hành.
 - Chỉ short APDU (Lc ≤ 255); các lệnh có PIN/PUK/PERSONALIZE (≤ 49 B) cần APDU buffer ≥ 5+Lc nhận trọn trong một lần (mọi thẻ/simulator thông dụng đều đáp ứng).
-- EEPROM: 2 khóa EC-256 + 2 UUID + 2 OwnerPIN, vài chục byte biến; CAP ≈ 18 KB.
+- EEPROM: 2 khóa EC-256 + 2 UUID + 2 OwnerPIN, vài chục byte biến; CAP ≈ 22 KB (kèm ảnh chân dung).
 
 ## Cần capability test trên thẻ thật
 

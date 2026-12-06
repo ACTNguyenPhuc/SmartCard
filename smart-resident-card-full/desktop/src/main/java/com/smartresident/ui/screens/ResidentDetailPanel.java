@@ -27,22 +27,33 @@ final class ResidentDetailPanel extends JPanel {
     static final int WIDTH = 340;
 
     private final ResidentService service;
-    private final Consumer<ResidentDetail> onEdit, onStatus;
+    private final Consumer<ResidentDetail> onEdit, onStatus, onIssue;
     private final StateView state;
     private final VPanel content = new VPanel();
     private final JLabel nameLabel = Theme.label(" ", Theme.FONT_SECTION, Theme.TEXT);
     private final JLabel codeLabel = Theme.label(" ", Theme.FONT_BODY, Theme.TEXT_SECONDARY);
     private final JPanel badgeHolder = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
-    private final JButton editBtn, statusBtn;
+    private final JButton editBtn, statusBtn, issueBtn;
+    private final ResidentPhotoPanel photoPanel;
+    private final boolean canIssue;
+    private final JPanel issueBanner;
     private ResidentDetail current;
     private int seq;
 
     ResidentDetailPanel(ResidentService service, boolean canUpdate, Consumer<ResidentDetail> onEdit,
                         Consumer<ResidentDetail> onStatus, Runnable onClose) {
+        this(service, canUpdate, false, onEdit, onStatus, null, onClose);
+    }
+
+    /** {@code canIssue}: hiện nút "Cấp thẻ" cho cư dân ACTIVE chưa có thẻ sống. */
+    ResidentDetailPanel(ResidentService service, boolean canUpdate, boolean canIssue, Consumer<ResidentDetail> onEdit,
+                        Consumer<ResidentDetail> onStatus, Consumer<ResidentDetail> onIssue, Runnable onClose) {
         super(new BorderLayout());
         this.service = service;
         this.onEdit = onEdit;
         this.onStatus = onStatus;
+        this.onIssue = onIssue;
+        this.photoPanel = new ResidentPhotoPanel(canUpdate);
         setOpaque(false);
         setPreferredSize(new Dimension(WIDTH, 10));
 
@@ -82,8 +93,13 @@ final class ResidentDetailPanel extends JPanel {
         statusBtn = Buttons.secondary("Đổi trạng thái", "rotate");
         editBtn.addActionListener(e -> { if (current != null) this.onEdit.accept(current); });
         statusBtn.addActionListener(e -> { if (current != null) this.onStatus.accept(current); });
+        issueBtn = Buttons.primary("Cấp thẻ", "id-card");
+        issueBtn.addActionListener(e -> { if (current != null && this.onIssue != null) this.onIssue.accept(current); });
+        issueBtn.setVisible(false);
+        issueBanner = buildIssueBanner();
         editBtn.setEnabled(false);
         statusBtn.setEnabled(false);
+        this.canIssue = canIssue && onIssue != null;
         if (canUpdate) {
             JPanel footer = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
             footer.setOpaque(false);
@@ -99,12 +115,38 @@ final class ResidentDetailPanel extends JPanel {
         add(card, BorderLayout.CENTER);
     }
 
+    /** Khung nhắc "chưa có thẻ" kèm nút Cấp thẻ rộng hết chiều ngang (chỉ hiện khi đủ điều kiện cấp). */
+    private JPanel buildIssueBanner() {
+        JPanel p = new JPanel(new BorderLayout(0, 10));
+        p.setOpaque(true);
+        p.setBackground(Theme.alpha(Theme.PRIMARY, 22));
+        p.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Theme.alpha(Theme.PRIMARY, 80)),
+                BorderFactory.createEmptyBorder(12, 12, 12, 12)));
+        JPanel text = new JPanel();
+        text.setOpaque(false);
+        text.setLayout(new BoxLayout(text, BoxLayout.Y_AXIS));
+        JLabel t = Theme.label("Cư dân chưa có thẻ", Theme.FONT_BODY, Theme.TEXT);
+        t.setFont(t.getFont().deriveFont(Font.BOLD));
+        text.add(t);
+        text.add(Box.createVerticalStrut(2));
+        text.add(Theme.label("Cấp thẻ thông minh cho cư dân này.", Theme.FONT_SMALL, Theme.TEXT_SECONDARY));
+        p.add(text, BorderLayout.NORTH);
+        issueBtn.setVisible(true);
+        p.add(issueBtn, BorderLayout.CENTER);
+        p.setAlignmentX(LEFT_ALIGNMENT);
+        p.setMaximumSize(new Dimension(Integer.MAX_VALUE, 110));
+        p.setVisible(false);
+        return p;
+    }
+
     /** Nạp (lại) chi tiết của một cư dân. */
     void load(UUID id) {
         final int my = ++seq;
         current = null;
         editBtn.setEnabled(false);
         statusBtn.setEnabled(false);
+        issueBanner.setVisible(false);
         state.showLoading("Đang tải chi tiết…");
         Async.run(() -> service.get(id), d -> {
             if (my != seq) return;
@@ -128,6 +170,8 @@ final class ResidentDetailPanel extends JPanel {
         badgeHolder.repaint();
         editBtn.setEnabled(true);
         statusBtn.setEnabled(true);
+        // chưa có thẻ sống + cư dân ACTIVE -> cho cấp thẻ ngay
+        issueBanner.setVisible(canIssue && d.currentCard() == null && "ACTIVE".equals(r.status()));
         rebuild(d);
         state.showContent();
     }
@@ -136,6 +180,13 @@ final class ResidentDetailPanel extends JPanel {
         Resident r = d.resident();
         content.removeAll();
 
+        content.add(issueBanner);   // ngay đầu chi tiết: dễ thấy, không bị cắt như ở chân panel
+        content.add(Box.createVerticalStrut(issueBanner.isVisible() ? 16 : 0));
+        content.add(photoPanel);
+        photoPanel.load(r.id(), r.fullName());
+        content.add(Box.createVerticalStrut(16));
+        content.add(divider());
+        content.add(Box.createVerticalStrut(16));
         content.add(section("Thông tin hồ sơ"));
         content.add(kv("Ngày sinh", date(r.dateOfBirth())));
         content.add(Box.createVerticalStrut(4));

@@ -226,6 +226,11 @@ public class ResidentRepository {
             if (SqlUtil.notBlank(f.status())) { w.append(" AND r.status = ?"); args.add(f.status().trim().toUpperCase()); }
             if (f.buildingId() != null) { w.append(" AND a.building_id = ?"); args.add(f.buildingId()); }
             if (f.apartmentId() != null) { w.append(" AND r.apartment_id = ?"); args.add(f.apartmentId()); }
+            if (SqlUtil.notBlank(f.cardStatus())) {
+                String cs = f.cardStatus().trim().toUpperCase();
+                if (ResidentFilter.NO_CARD.equals(cs)) w.append(" AND ").append(CARD_STATUS_SUBQUERY).append(" IS NULL");
+                else { w.append(" AND ").append(CARD_STATUS_SUBQUERY).append(" = ?"); args.add(cs); }
+            }
         }
         return w.toString();
     }

@@ -24,6 +24,13 @@ public final class Apdu {
     public static final int INS_RESET_SESSION = 0x50;
     public static final int INS_PERSONALIZE = 0x60;
     public static final int INS_SET_CARD_STATE = 0x61;
+    /** Ảnh chân dung 64x64 xám JPEG trên thẻ (xem docs/APDU_SPEC.md mục "Ảnh"). */
+    public static final int INS_GET_PHOTO_INFO = 0x70;
+    public static final int INS_PHOTO_BEGIN = 0x71;
+    public static final int INS_PHOTO_WRITE = 0x72;
+    public static final int INS_PHOTO_COMMIT = 0x73;
+    public static final int INS_PHOTO_READ = 0x74;
+    public static final int INS_PHOTO_DELETE = 0x75;
 
     public static final int STATE_BLANK = 0x00;
     public static final int STATE_INITIALIZED = 0x01;
@@ -41,6 +48,12 @@ public final class Apdu {
     public static final int PUK_MAX_TRIES = 5;
     public static final int MAX_PAYLOAD = 240;
     public static final int PUBLIC_KEY_LEN = 65;
+    /** Ảnh trên thẻ: dung lượng tối đa, kích thước mỗi APDU ghi/đọc, độ dài mã nhận dạng (SHA-256 cắt 8 byte), dự phòng bộ nhớ. */
+    public static final int PHOTO_MAX = 3072;
+    public static final int PHOTO_CHUNK = 200;
+    public static final int PHOTO_TAG_LEN = 8;
+    public static final int PHOTO_RESERVE = 256;
+    public static final int PHOTO_INFO_LEN = 17;
 
     public static final int SW_OK = 0x9000;
     public static final int SW_WRONG_LENGTH = 0x6700;
@@ -49,6 +62,8 @@ public final class Apdu {
     public static final int SW_CONDITIONS_NOT_SATISFIED = 0x6985;
     public static final int SW_WRONG_DATA = 0x6A80;
     public static final int SW_NOT_FOUND = 0x6A82;
+    /** 6A84: không đủ bộ nhớ bền để lưu ảnh. */
+    public static final int SW_FILE_FULL = 0x6A84;
     public static final int SW_INS_NOT_SUPPORTED = 0x6D00;
     public static final int SW_CLA_NOT_SUPPORTED = 0x6E00;
     public static final int SW_UNKNOWN = 0x6F00;

@@ -203,6 +203,8 @@ public class ApduTest {
         expectSw("VERIFY_PIN", tx(0x20, lv("135790")), 0x9000);
         expectSw("SIGN", tx(0x40, payload), 0x9000);
 
+        photoTests(pin = "135790");
+
         System.out.println("# PUK het luot");
         for (int i = 0; i < 4; i++) tx(0x61, 3, 0, cat(lv("00000000")));
         expectSw("PUK sai lan 5 -> khoa", tx(0x61, 3, 0, cat(lv("00000000"))), 0x6983);
@@ -210,6 +212,117 @@ public class ApduTest {
     }
 
     static ResponseAPDU tx(int ins, int p1, int p2, byte[] data) throws Exception { return tx(0xB0, ins, p1, p2, data); }
+
+    static byte[] tag8(byte[] data) throws Exception {
+        return Arrays.copyOf(MessageDigest.getInstance("SHA-256").digest(data), 8);
+    }
+    static byte[] be16(int v) { return new byte[]{(byte) (v >> 8), (byte) v}; }
+    static int u16(byte[] d, int o) { return ((d[o] & 0xFF) << 8) | (d[o + 1] & 0xFF); }
+
+    /** Anh chan dung 64x64: GET_PHOTO_INFO / BEGIN / WRITE / COMMIT / READ / DELETE. */
+    static void photoTests(String pin) throws Exception {
+        System.out.println("# Anh chan dung");
+        ResponseAPDU r;
+        byte[] photo = new byte[1500]; new Random(11).nextBytes(photo);
+        byte[] tag = tag8(photo);
+
+        r = tx(0x70, null);
+        expectSw("GET_PHOTO_INFO", r, 0x9000);
+        byte[] d = r.getData();
+        check("info 17 byte, chua co anh, max=3072", d.length == 17 && d[0] == 0 && u16(d, 1) == 0 && u16(d, 15) == 3072, hex(d));
+        check("info: free > 0", u16(d, 13) > 0, hex(d));
+        System.out.println("    photo info = " + hex(d) + " (free=" + u16(d, 13) + ")");
+        expectSw("PHOTO_READ khi chua co anh", tx(0x74, 0, 0, null), 0x6A82);
+
+        expectSw("RESET_SESSION", tx(0x50, null), 0x9000);
+        expectSw("PHOTO_BEGIN chua PIN", tx(0x71, cat(be16(1500), tag)), 0x6982);
+        expectSw("VERIFY_PIN", tx(0x20, lv(pin)), 0x9000);
+        expectSw("PHOTO_BEGIN do dai data sai", tx(0x71, new byte[5]), 0x6700);
+        expectSw("PHOTO_BEGIN len=0", tx(0x71, cat(be16(0), tag)), 0x6A80);
+        expectSw("PHOTO_BEGIN len=3073", tx(0x71, cat(be16(3073), tag)), 0x6A80);
+        expectSw("PHOTO_WRITE khi chua BEGIN", tx(0x72, 0, 0, new byte[10]), 0x6985);
+        expectSw("PHOTO_COMMIT khi chua BEGIN", tx(0x73, null), 0x6985);
+
+        expectSw("PHOTO_BEGIN 1500", tx(0x71, cat(be16(1500), tag)), 0x9000);
+        d = tx(0x70, null).getData();
+        check("dang ghi do: flags=02, len=0, capacity=1500", d[0] == 2 && u16(d, 1) == 0 && u16(d, 11) == 1500, hex(d));
+        expectSw("PHOTO_READ khi dang ghi do", tx(0x74, 0, 0, null), 0x6A82);
+        expectSw("PHOTO_WRITE sai offset (100)", tx(0x72, 0, 100, new byte[50]), 0x6A80);
+        expectSw("PHOTO_WRITE vuot do dai", tx(0x72, 0, 0, new byte[200]) , 0x9000);   // 200 byte dau (hop le)
+        expectSw("PHOTO_COMMIT thieu du lieu", tx(0x73, null), 0x6985);
+        // ghi tiep tu offset 200
+        for (int off = 200; off < photo.length; off += 200) {
+            int n = Math.min(200, photo.length - off);
+            ResponseAPDU w = tx(0x72, off >> 8, off & 0xFF, Arrays.copyOfRange(photo, off, off + n));
+            if (w.getSW() != 0x9000) { check("PHOTO_WRITE offset " + off, false, String.format("%04X", w.getSW())); break; }
+        }
+        // chunk dau da ghi 200 byte ZERO o tren (de thu offset) -> ghi lai tu dau se sai. Lam lai phien sach:
+        expectSw("PHOTO_COMMIT voi du lieu sai (200 byte dau la 0) -> tu choi", tx(0x73, null), 0x6A80);
+        d = tx(0x70, null).getData();
+        check("sau commit hong: khong co anh", d[0] == 0 && u16(d, 1) == 0, hex(d));
+
+        // phien dung: BEGIN lai (dung lai vung da cap phat), ghi du, COMMIT
+        expectSw("PHOTO_BEGIN lai 1500", tx(0x71, cat(be16(1500), tag)), 0x9000);
+        int chunks = 0;
+        for (int off = 0; off < photo.length; off += 200, chunks++) {
+            int n = Math.min(200, photo.length - off);
+            ResponseAPDU w = tx(0x72, off >> 8, off & 0xFF, Arrays.copyOfRange(photo, off, off + n));
+            if (w.getSW() != 0x9000) { check("PHOTO_WRITE offset " + off, false, String.format("%04X", w.getSW())); break; }
+        }
+        System.out.println("    ghi " + chunks + " APDU x <=200 byte");
+        expectSw("PHOTO_COMMIT", tx(0x73, null), 0x9000);
+        d = tx(0x70, null).getData();
+        check("co anh: flags=01 len=1500 tag khop", d[0] == 1 && u16(d, 1) == 1500 && Arrays.equals(Arrays.copyOfRange(d, 3, 11), tag), hex(d));
+        expectSw("PHOTO_WRITE sau COMMIT", tx(0x72, 0, 0, new byte[10]), 0x6985);
+
+        // doc lai (khong can PIN)
+        expectSw("RESET_SESSION", tx(0x50, null), 0x9000);
+        java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+        boolean readOk = true; int maxChunk = 0;
+        while (got.size() < 1500) {
+            r = tx(0x74, got.size() >> 8, got.size() & 0xFF, null);
+            if (r.getSW() != 0x9000 || r.getData().length == 0) { readOk = false; break; }
+            maxChunk = Math.max(maxChunk, r.getData().length);
+            got.writeBytes(r.getData());
+        }
+        check("PHOTO_READ khong can PIN, doc du 1500 byte (chunk <= 240)", readOk && maxChunk <= 240 && Arrays.equals(got.toByteArray(), photo), "maxChunk=" + maxChunk);
+        expectSw("PHOTO_READ offset ngoai anh", tx(0x74, 0x0F, 0xFF, null), 0x6A80);
+
+        // thay anh nho hon: dung lai vung nho (capacity giu 1500)
+        byte[] small = Arrays.copyOf(photo, 900); byte[] tag2 = tag8(small);
+        expectSw("VERIFY_PIN", tx(0x20, lv(pin)), 0x9000);
+        expectSw("PHOTO_BEGIN 900 (thay anh)", tx(0x71, cat(be16(900), tag2)), 0x9000);
+        for (int off = 0; off < small.length; off += 200) {
+            int n = Math.min(200, small.length - off);
+            tx(0x72, off >> 8, off & 0xFF, Arrays.copyOfRange(small, off, off + n));
+        }
+        expectSw("PHOTO_COMMIT 900", tx(0x73, null), 0x9000);
+        d = tx(0x70, null).getData();
+        check("anh moi 900 byte, vung cap phat van 1500 (khong cap them)", u16(d, 1) == 900 && u16(d, 11) == 1500 && Arrays.equals(Arrays.copyOfRange(d, 3, 11), tag2), hex(d));
+
+        // ton tai qua SELECT lai; xoa can PIN
+        r = ch.transmit(new CommandAPDU(0x00, 0xA4, 0x04, 0x00, hex("F053524341524401"), 256));
+        expectSw("SELECT lai", r, 0x9000);
+        d = tx(0x70, null).getData();
+        check("anh con sau SELECT lai", d[0] == 1 && u16(d, 1) == 900, hex(d));
+        expectSw("PHOTO_DELETE chua PIN", tx(0x75, null), 0x6982);
+        expectSw("VERIFY_PIN", tx(0x20, lv(pin)), 0x9000);
+        int freeBefore = u16(tx(0x70, null).getData(), 13);
+        expectSw("PHOTO_DELETE", tx(0x75, null), 0x9000);
+        d = tx(0x70, null).getData();
+        check("sau xoa: khong anh, capacity=0", d[0] == 0 && u16(d, 1) == 0 && u16(d, 11) == 0, hex(d));
+        System.out.println("    free truoc xoa=" + freeBefore + ", sau xoa=" + u16(d, 13));
+        expectSw("PHOTO_READ sau xoa", tx(0x74, 0, 0, null), 0x6A82);
+
+        // thieu bo nho: xin anh 3072 lien tiep cho den khi het cho khong the (kiem tra 6A84 khi free < len+256)
+        int free = u16(d, 13);
+        if (free < 0x7FFF && free < 3072 + 256) {
+            expectSw("PHOTO_BEGIN thieu bo nho -> 6A84", tx(0x71, cat(be16(3072), new byte[8])), 0x6A84);
+        } else {
+            System.out.println("    (bo qua thu thieu bo nho: free=" + free + ")");
+        }
+    }
+
 
     // Xac minh ECDSA P-256 bang BigInteger (JCA SunEC khong nap duoc khi chay duoi module path cua AMService).
     static final BigInteger P = new BigInteger("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", 16);

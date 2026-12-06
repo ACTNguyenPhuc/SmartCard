@@ -54,6 +54,23 @@ class ResidentServiceTest {
     }
 
     @Test
+    void filterByCardStatus() {
+        Page<ResidentRow> active = svc.search(new ResidentFilter(null, null, null, null, "ACTIVE"), 1, 50);
+        assertTrue(active.total() > 0);
+        assertTrue(active.items().stream().allMatch(x -> "ACTIVE".equals(x.cardStatus())));
+        Page<ResidentRow> none = svc.search(new ResidentFilter(null, null, null, null, ResidentFilter.NO_CARD), 1, 50);
+        assertTrue(none.total() > 0);
+        assertTrue(none.items().stream().allMatch(x -> x.cardStatus() == null));
+        // lọc kết hợp với từ khóa; các nhóm thẻ + "chưa có thẻ" phủ đủ mọi cư dân
+        assertEquals(0, svc.search(new ResidentFilter("CD-0001", null, null, null, ResidentFilter.NO_CARD), 1, 10).total());
+        int sum = 0;
+        for (String st : new String[]{"PREPARING", "PENDING", "ACTIVE", "BLOCKED", "REVOKED", "PERSONALIZATION_FAILED", ResidentFilter.NO_CARD})
+            sum += svc.search(new ResidentFilter(null, null, null, null, st), 1, 50).total();
+        assertEquals(svc.search(ResidentFilter.none(), 1, 10).total(), sum);
+        assertThrows(AppException.class, () -> svc.search(new ResidentFilter(null, null, null, null, "HACK'; --"), 1, 10));
+    }
+
+    @Test
     void createGeneratesCodeAndAudits() {
         ResidentRow r = svc.create(in(null, "  Nguyễn Thị Lan "));
         assertEquals("CD-0023", r.code());

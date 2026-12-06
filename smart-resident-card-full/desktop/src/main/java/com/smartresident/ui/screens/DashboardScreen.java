@@ -83,16 +83,16 @@ public class DashboardScreen extends ScreenPanel {
     private boolean hasData;
 
     public DashboardScreen() {
-        ResidentUiKit.VPanel stack = new ResidentUiKit.VPanel();   // BoxLayout Y: mỗi hàng giữ đúng chiều cao ưa thích
+        // KHÔNG đặt JScrollPane riêng ở đây: MainFrame đã bọc mọi màn trong một khung cuộn; khung cuộn lồng nhau sẽ nuốt con lăn chuột.
+        JPanel stack = Panels.transparent(null);
+        stack.setLayout(new BoxLayout(stack, BoxLayout.Y_AXIS));   // mỗi hàng giữ đúng chiều cao ưa thích
         stack.add(fixedHeight(kpiRow, Theme.SP_L));
         stack.add(fixedHeight(chartsRow, Theme.SP_L));
         stack.add(fixedHeight(lower, 0));
-        JScrollPane scroll = ResidentUiKit.scroll(stack);
-        scroll.getVerticalScrollBar().setUnitIncrement(24);
 
         JPanel content = Panels.transparent(new BorderLayout(0, Theme.SP_L));
         content.add(hero, BorderLayout.NORTH);
-        content.add(scroll, BorderLayout.CENTER);
+        content.add(stack, BorderLayout.CENTER);
         state = new StateView(content);
         add(state, BorderLayout.CENTER);
 
@@ -570,6 +570,7 @@ public class DashboardScreen extends ScreenPanel {
 
         Block(String title, NavItem target, String emptyText, DataTable table) {
             this.table = table;
+            table.wheelToParent();
             this.target = target;
             table.setEmptyText(emptyText);
             JPanel head = Panels.transparent(new BorderLayout());

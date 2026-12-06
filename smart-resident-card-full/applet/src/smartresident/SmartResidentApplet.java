@@ -7,6 +7,7 @@ import javacard.framework.ISO7816;
 import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
 import javacard.framework.OwnerPIN;
+import javacard.framework.SystemException;
 import javacard.framework.Util;
 import javacard.security.ECPrivateKey;
 import javacard.security.ECPublicKey;
@@ -43,6 +44,15 @@ import javacard.security.Signature;
  * 60   PERSONALIZE      card_id[16] key_id[16] pinLen[1] pin puk[8]  -       chỉ khi BLANK (6985); sinh khóa trên thẻ
  * 61   SET_CARD_STATE   P1=02|03 ; pukLen[1] puk                   -         cần PUK đúng; ACTIVE từ INITIALIZED/BLOCKED
  *
+ * Ảnh chân dung (JPEG 64x64 xám, <= 3072 B; vùng nhớ bền cấp phát THEO NHU CẦU, xóa là giải phóng):
+ * 70   GET_PHOTO_INFO   -                                          flags[1] len[2] tag[8] capacity[2] freeMem[2] maxPhoto[2] (17 B)
+ *                                                                  flags: bit0 = có ảnh hợp lệ, bit1 = đang ghi dở; tag = 8 byte đầu SHA-256(ảnh)
+ * 71   PHOTO_BEGIN      len[2] tag[8]                              -         cần PIN; ảnh cũ bị xóa; thiếu bộ nhớ -> 6A84
+ * 72   PHOTO_WRITE      P1P2 = offset ; data (1..200 B)            -         cần PIN + đã BEGIN; offset phải nối tiếp (6A80)
+ * 73   PHOTO_COMMIT     -                                          -         cần PIN; thẻ băm SHA-256 và so với tag (sai -> 6A80, ảnh bị bỏ)
+ * 74   PHOTO_READ       P1P2 = offset ; Le                         <= 240 B ảnh; không cần PIN; chưa có ảnh: 6A82
+ * 75   PHOTO_DELETE     -                                          -         cần PIN; xóa ảnh + giải phóng bộ nhớ
+ *
  * SW: 9000 OK, 63Cx sai (còn x lần), 6983 bị khóa, 6982 chưa PIN, 6985 điều kiện không thỏa,
  *     6A80 dữ liệu sai, 6A82 chưa có khóa, 6700 sai độ dài, 6D00 INS lạ, 6E00 CLA lạ, 6F00 lỗi khác.
  *
@@ -66,6 +76,12 @@ public class SmartResidentApplet extends Applet {
     private static final byte INS_RESET_SESSION = (byte) 0x50;
     private static final byte INS_PERSONALIZE = (byte) 0x60;
     private static final byte INS_SET_CARD_STATE = (byte) 0x61;
+    private static final byte INS_GET_PHOTO_INFO = (byte) 0x70;
+    private static final byte INS_PHOTO_BEGIN = (byte) 0x71;
+    private static final byte INS_PHOTO_WRITE = (byte) 0x72;
+    private static final byte INS_PHOTO_COMMIT = (byte) 0x73;
+    private static final byte INS_PHOTO_READ = (byte) 0x74;
+    private static final byte INS_PHOTO_DELETE = (byte) 0x75;
 
     private static final byte STATE_BLANK = (byte) 0x00;
     private static final byte STATE_INITIALIZED = (byte) 0x01;
@@ -88,6 +104,10 @@ public class SmartResidentApplet extends Applet {
     private static final short PUBKEY_LEN = (short) 65;
     private static final short PAYLOAD_MAX = (short) 240;
     private static final short TMP_LEN = (short) 80;
+    private static final short PHOTO_MAX = (short) 3072;
+    private static final short PHOTO_READ_MAX = (short) 240;
+    private static final short PHOTO_RESERVE = (short) 256; // dự phòng bộ nhớ bền cho các thao tác khác
+    private static final short PHOTO_TAG_LEN = (short) 8;
 
     private static final short SW_VERIFY_FAILED = (short) 0x63C0;
     private static final short SW_AUTH_BLOCKED = (short) 0x6983;
@@ -136,6 +156,15 @@ public class SmartResidentApplet extends Applet {
     private byte flags;
     private boolean hasKey;
 
+    // Ảnh chân dung: mảng bền được cấp phát khi ghi ảnh đầu tiên (đúng bằng độ dài ảnh), xóa ảnh thì giải phóng.
+    private byte[] photo;
+    private short photoLen;               // > 0 = ảnh hợp lệ (đã COMMIT)
+    private final byte[] photoTag;        // 8 byte đầu SHA-256 của ảnh hợp lệ
+    private boolean photoUploading;       // đã BEGIN, chưa COMMIT (ảnh dở dang không bao giờ được đọc)
+    private short photoExpect;
+    private short photoWritten;
+    private final byte[] photoExpectTag;
+
     // ---- Đối tượng làm việc ------------------------------------------------
     private final Signature signer;
     private final MessageDigest sha256;
@@ -149,6 +178,8 @@ public class SmartResidentApplet extends Applet {
         state = STATE_BLANK;
         flags = (byte) 0;
         hasKey = false;
+        photoTag = new byte[PHOTO_TAG_LEN];
+        photoExpectTag = new byte[PHOTO_TAG_LEN];
 
         keyPair = new KeyPair(KeyPair.ALG_EC_FP, KeyBuilder.LENGTH_EC_FP_256);
         privKey = (ECPrivateKey) keyPair.getPrivate();
@@ -231,6 +262,24 @@ public class SmartResidentApplet extends Applet {
                     break;
                 case INS_SET_CARD_STATE:
                     setCardState(apdu);
+                    break;
+                case INS_GET_PHOTO_INFO:
+                    getPhotoInfo(apdu);
+                    break;
+                case INS_PHOTO_BEGIN:
+                    photoBegin(apdu);
+                    break;
+                case INS_PHOTO_WRITE:
+                    photoWrite(apdu);
+                    break;
+                case INS_PHOTO_COMMIT:
+                    photoCommit();
+                    break;
+                case INS_PHOTO_READ:
+                    photoRead(apdu);
+                    break;
+                case INS_PHOTO_DELETE:
+                    photoDelete();
                     break;
                 default:
                     ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
@@ -538,6 +587,173 @@ public class SmartResidentApplet extends Applet {
         state = target; // một byte: ghi nguyên tử
         if (target == STATE_BLOCKED) {
             pin.reset(); // hủy phiên PIN
+        }
+    }
+
+    // ------------------------------------------------------------------ ảnh chân dung
+
+    /** Ghi/xóa ảnh cần thẻ INITIALIZED/ACTIVE và PIN đã verify (chủ thẻ có mặt). */
+    private void requirePhotoWriter() {
+        requirePinUsable();
+        if (!pin.isValidated()) {
+            ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+        }
+    }
+
+    private void getPhotoInfo(APDU apdu) {
+        byte[] buf = apdu.getBuffer();
+        byte flags = (byte) 0;
+        if (photoLen > (short) 0) {
+            flags = (byte) 1;
+        }
+        if (photoUploading) {
+            flags = (byte) (flags | 2);
+        }
+        buf[0] = flags;
+        Util.setShort(buf, (short) 1, photoLen);
+        if (photoLen > (short) 0) {
+            Util.arrayCopyNonAtomic(photoTag, (short) 0, buf, (short) 3, PHOTO_TAG_LEN);
+        } else {
+            Util.arrayFillNonAtomic(buf, (short) 3, PHOTO_TAG_LEN, (byte) 0);
+        }
+        short cap = (short) 0;
+        if (photo != null) {
+            cap = (short) photo.length;
+        }
+        Util.setShort(buf, (short) 11, cap);
+        Util.setShort(buf, (short) 13, JCSystem.getAvailableMemory(JCSystem.MEMORY_TYPE_PERSISTENT));
+        Util.setShort(buf, (short) 15, PHOTO_MAX);
+        apdu.setOutgoingAndSend((short) 0, (short) 17);
+    }
+
+    /** Mở phiên ghi ảnh: kiểm tra bộ nhớ, cấp phát (nếu vùng cũ nhỏ hơn), xóa ảnh cũ. */
+    private void photoBegin(APDU apdu) {
+        requirePhotoWriter();
+        byte[] buf = apdu.getBuffer();
+        short lc = receive(apdu);
+        if (lc != (short) (2 + PHOTO_TAG_LEN)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        short len = Util.getShort(buf, ISO7816.OFFSET_CDATA);
+        if (len < (short) 1 || len > PHOTO_MAX) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        byte[] fresh = null;
+        if (photo == null || (short) photo.length < len) {
+            short avail = JCSystem.getAvailableMemory(JCSystem.MEMORY_TYPE_PERSISTENT);
+            if (avail < (short) (len + PHOTO_RESERVE)) {
+                ISOException.throwIt(ISO7816.SW_FILE_FULL);
+            }
+            try {
+                fresh = new byte[len];
+            } catch (SystemException e) {
+                ISOException.throwIt(ISO7816.SW_FILE_FULL);
+            }
+        }
+        boolean replaced = photo != null && fresh != null;
+        JCSystem.beginTransaction();
+        if (fresh != null) {
+            photo = fresh;
+        }
+        photoLen = (short) 0;
+        photoUploading = true;
+        photoExpect = len;
+        photoWritten = (short) 0;
+        Util.arrayCopy(buf, (short) (ISO7816.OFFSET_CDATA + 2), photoExpectTag, (short) 0, PHOTO_TAG_LEN);
+        JCSystem.commitTransaction();
+        if (replaced && JCSystem.isObjectDeletionSupported()) {
+            JCSystem.requestObjectDeletion(); // vùng cũ đã bỏ: xin giải phóng
+        }
+    }
+
+    private void photoWrite(APDU apdu) {
+        requirePhotoWriter();
+        if (!photoUploading) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        byte[] buf = apdu.getBuffer();
+        short offset = Util.getShort(buf, ISO7816.OFFSET_P1);
+        short lc = (short) (buf[ISO7816.OFFSET_LC] & 0x00FF);
+        // chỉ nhận ghi nối tiếp để ảnh không bao giờ có "lỗ" chưa ghi
+        if (lc < (short) 1 || offset != photoWritten || (short) (offset + lc) > photoExpect) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short read = apdu.setIncomingAndReceive();
+        short pos = offset;
+        short remaining = lc;
+        while (remaining > (short) 0) {
+            if (read <= (short) 0 || read > remaining) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, photo, pos, read);
+            pos = (short) (pos + read);
+            remaining = (short) (remaining - read);
+            if (remaining > (short) 0) {
+                read = apdu.receiveBytes(ISO7816.OFFSET_CDATA);
+            }
+        }
+        photoWritten = pos; // một short: ghi nguyên tử
+    }
+
+    /** Chốt ảnh: thẻ tự băm SHA-256 phần đã ghi và so với tag máy gửi ở BEGIN; sai thì bỏ ảnh. */
+    private void photoCommit() {
+        requirePhotoWriter();
+        if (!photoUploading || photoWritten != photoExpect) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        sha256.reset();
+        sha256.doFinal(photo, (short) 0, photoExpect, tmp, (short) 0);
+        boolean good = Util.arrayCompare(tmp, (short) 0, photoExpectTag, (short) 0, PHOTO_TAG_LEN) == (byte) 0;
+        JCSystem.beginTransaction();
+        photoUploading = false;
+        if (good) {
+            photoLen = photoExpect;
+            Util.arrayCopy(photoExpectTag, (short) 0, photoTag, (short) 0, PHOTO_TAG_LEN);
+        }
+        JCSystem.commitTransaction();
+        if (!good) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+    }
+
+    private void photoRead(APDU apdu) {
+        if (photoLen <= (short) 0) {
+            ISOException.throwIt(ISO7816.SW_FILE_NOT_FOUND);
+        }
+        byte[] buf = apdu.getBuffer();
+        short offset = Util.getShort(buf, ISO7816.OFFSET_P1);
+        if (offset < (short) 0 || offset >= photoLen) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        short le = apdu.setOutgoing();
+        short n = (short) (photoLen - offset);
+        if (n > PHOTO_READ_MAX) {
+            n = PHOTO_READ_MAX;
+        }
+        if (le > (short) 0 && le < n) {
+            n = le;
+        }
+        apdu.setOutgoingLength(n);
+        apdu.sendBytesLong(photo, offset, n);
+    }
+
+    /** Xóa ảnh: ghi đè 0 rồi bỏ tham chiếu để giải phóng bộ nhớ bền. */
+    private void photoDelete() {
+        requirePhotoWriter();
+        boolean had = photo != null;
+        if (had) {
+            Util.arrayFillNonAtomic(photo, (short) 0, (short) photo.length, (byte) 0);
+        }
+        JCSystem.beginTransaction();
+        photo = null;
+        photoLen = (short) 0;
+        photoUploading = false;
+        photoExpect = (short) 0;
+        photoWritten = (short) 0;
+        Util.arrayFill(photoTag, (short) 0, PHOTO_TAG_LEN, (byte) 0);
+        JCSystem.commitTransaction();
+        if (had && JCSystem.isObjectDeletionSupported()) {
+            JCSystem.requestObjectDeletion();
         }
     }
 }

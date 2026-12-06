@@ -266,6 +266,125 @@ public class CardService {
         refreshInfoQuietly();
     }
 
+    // ------------------------------------------------------------------ ảnh chân dung
+
+    /** GET_PHOTO_INFO: ảnh hiện có, dung lượng cấp phát, bộ nhớ bền còn trống (không cần PIN). */
+    public PhotoCardInfo getPhotoInfo() {
+        lock.lock();
+        try {
+            return photoInfoLocked();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private PhotoCardInfo photoInfoLocked() {
+        byte[] d = exec(Apdu.INS_GET_PHOTO_INFO, 0, 0, null, true);
+        if (d.length != Apdu.PHOTO_INFO_LEN) {
+            throw badResponse("GET_PHOTO_INFO");
+        }
+        int flags = d[0] & 0xFF;
+        return new PhotoCardInfo((flags & 1) != 0, (flags & 2) != 0, u16(d, 1), Arrays.copyOfRange(d, 3, 3 + Apdu.PHOTO_TAG_LEN),
+                u16(d, 11), u16(d, 13), u16(d, 15));
+    }
+
+    /**
+     * Ghi ảnh (JPEG 64×64 xám, ≤ {@value Apdu#PHOTO_MAX} byte) lên thẻ, chia thành nhiều APDU: BEGIN (độ dài + mã nhận dạng),
+     * WRITE × n (mỗi lệnh ≤ {@value Apdu#PHOTO_CHUNK} byte, theo offset tuần tự), COMMIT (thẻ tự băm SHA-256 và so với mã nhận dạng).
+     * Cần PIN đã xác thực. Kiểm tra bộ nhớ trống TRƯỚC khi ghi (lỗi rõ ràng, không đụng tới ảnh cũ trên thẻ).
+     * Ảnh cũ bị xóa ngay khi BEGIN: nếu đứt giữa chừng thẻ không có ảnh (CSDL vẫn giữ bản đầy đủ để ghi lại).
+     *
+     * @return thông tin ảnh trên thẻ sau khi ghi (đã đối chiếu mã nhận dạng)
+     */
+    public PhotoCardInfo writePhoto(byte[] jpeg) {
+        if (jpeg == null || jpeg.length < 1) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR, "Ảnh trống.");
+        }
+        if (jpeg.length > Apdu.PHOTO_MAX) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR,
+                    "Ảnh cho thẻ quá lớn (" + jpeg.length + " byte, tối đa " + Apdu.PHOTO_MAX + ").");
+        }
+        byte[] tag = photoTag(jpeg);
+        lock.lock();
+        try {
+            PhotoCardInfo before = photoInfoLocked();
+            if (before.maxPhoto() < jpeg.length) {
+                throw new AppException(ErrorCode.CARD_ERROR, "Applet chỉ nhận ảnh tối đa " + before.maxPhoto() + " byte.");
+            }
+            if (!before.canStore(jpeg.length)) {
+                throw new AppException(ErrorCode.CARD_ERROR, "Thẻ không đủ bộ nhớ để lưu ảnh: cần " + jpeg.length
+                        + " byte (+" + Apdu.PHOTO_RESERVE + " dự phòng), còn trống " + before.freeMemory()
+                        + " byte; thiếu " + before.shortfall(jpeg.length) + " byte.");
+            }
+            byte[] begin = new byte[2 + Apdu.PHOTO_TAG_LEN];
+            begin[0] = (byte) (jpeg.length >> 8);
+            begin[1] = (byte) jpeg.length;
+            System.arraycopy(tag, 0, begin, 2, tag.length);
+            exec(Apdu.INS_PHOTO_BEGIN, 0, 0, begin, false);
+            for (int off = 0; off < jpeg.length; off += Apdu.PHOTO_CHUNK) {
+                int n = Math.min(Apdu.PHOTO_CHUNK, jpeg.length - off);
+                exec(Apdu.INS_PHOTO_WRITE, off >> 8, off & 0xFF, Arrays.copyOfRange(jpeg, off, off + n), false);
+            }
+            exec(Apdu.INS_PHOTO_COMMIT, 0, 0, null, false);
+            PhotoCardInfo after = photoInfoLocked();
+            if (!after.hasPhoto() || after.length() != jpeg.length || !Arrays.equals(after.tag(), tag)) {
+                throw new AppException(ErrorCode.CARD_ERROR, "Ảnh trên thẻ không khớp sau khi ghi. Hãy ghi lại.");
+            }
+            observer.onActivity();
+            return after;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** PHOTO_READ nhiều lần: đọc toàn bộ ảnh trên thẻ (không cần PIN). NOT_FOUND nếu thẻ chưa có ảnh. */
+    public byte[] readPhoto() {
+        lock.lock();
+        try {
+            PhotoCardInfo pi = photoInfoLocked();
+            if (!pi.hasPhoto() || pi.length() < 1) {
+                throw new AppException(ErrorCode.NOT_FOUND, "Thẻ chưa có ảnh.");
+            }
+            byte[] out = new byte[pi.length()];
+            int off = 0;
+            while (off < out.length) {
+                byte[] d = exec(Apdu.INS_PHOTO_READ, off >> 8, off & 0xFF, null, true);
+                if (d.length == 0 || off + d.length > out.length) {
+                    throw badResponse("PHOTO_READ");
+                }
+                System.arraycopy(d, 0, out, off, d.length);
+                off += d.length;
+            }
+            if (!Arrays.equals(photoTag(out), pi.tag())) {
+                throw new AppException(ErrorCode.CARD_ERROR, "Ảnh đọc từ thẻ không toàn vẹn (sai mã nhận dạng).");
+            }
+            return out;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** PHOTO_DELETE (cần PIN đã xác thực): xóa ảnh và giải phóng bộ nhớ thẻ. */
+    public void deletePhoto() {
+        lock.lock();
+        try {
+            exec(Apdu.INS_PHOTO_DELETE, 0, 0, null, false);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** 8 byte đầu của SHA-256(ảnh) — cùng quy ước với applet. */
+    static byte[] photoTag(byte[] jpeg) {
+        try {
+            return Arrays.copyOf(java.security.MessageDigest.getInstance("SHA-256").digest(jpeg), Apdu.PHOTO_TAG_LEN);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static int u16(byte[] d, int off) { return ((d[off] & 0xFF) << 8) | (d[off + 1] & 0xFF); }
+
     // ------------------------------------------------------------------ nội bộ
 
     private void refreshInfoQuietly() {
@@ -327,8 +446,12 @@ public class CardService {
 
     /** Gửi lệnh applet (đã SELECT), trả data nếu SW=9000, ngược lại ném lỗi đã ánh xạ. */
     private byte[] exec(int ins, int p1, byte[] data, boolean expectResponse) {
+        return exec(ins, p1, 0, data, expectResponse);
+    }
+
+    private byte[] exec(int ins, int p1, int p2, byte[] data, boolean expectResponse) {
         ensureSelected();
-        byte[] apdu = Apdu.command(ins, p1, 0, data, expectResponse);
+        byte[] apdu = Apdu.command(ins, p1, p2, data, expectResponse);
         byte[] resp;
         try {
             resp = transmit(apdu, insName(ins), isSensitive(ins));
@@ -380,7 +503,8 @@ public class CardService {
     private static boolean isSensitive(int ins) {
         return switch (ins) {
             case Apdu.INS_VERIFY_PIN, Apdu.INS_CHANGE_PIN, Apdu.INS_UNBLOCK_PIN, Apdu.INS_PERSONALIZE,
-                 Apdu.INS_SET_CARD_STATE, Apdu.INS_SIGN_CHALLENGE, Apdu.INS_SIGN_TRANSACTION -> true;
+                 Apdu.INS_SET_CARD_STATE, Apdu.INS_SIGN_CHALLENGE, Apdu.INS_SIGN_TRANSACTION,
+                 Apdu.INS_PHOTO_WRITE, Apdu.INS_PHOTO_READ -> true;   // ảnh: dữ liệu cá nhân + làm gọn trace
             default -> false;
         };
     }
@@ -399,6 +523,12 @@ public class CardService {
             case Apdu.INS_RESET_SESSION -> "RESET_SESSION";
             case Apdu.INS_PERSONALIZE -> "PERSONALIZE";
             case Apdu.INS_SET_CARD_STATE -> "SET_CARD_STATE";
+            case Apdu.INS_GET_PHOTO_INFO -> "GET_PHOTO_INFO";
+            case Apdu.INS_PHOTO_BEGIN -> "PHOTO_BEGIN";
+            case Apdu.INS_PHOTO_WRITE -> "PHOTO_WRITE";
+            case Apdu.INS_PHOTO_COMMIT -> "PHOTO_COMMIT";
+            case Apdu.INS_PHOTO_READ -> "PHOTO_READ";
+            case Apdu.INS_PHOTO_DELETE -> "PHOTO_DELETE";
             default -> String.format("INS_%02X", ins);
         };
     }
@@ -409,6 +539,12 @@ public class CardService {
 
     /** Ánh xạ SW lỗi -> AppException (mục 7.4). */
     private AppException mapError(int sw, int ins) {
+        if (ins >= Apdu.INS_GET_PHOTO_INFO && ins <= Apdu.INS_PHOTO_DELETE) {
+            AppException pe = mapPhotoError(sw, ins);
+            if (pe != null) {
+                return pe;
+            }
+        }
         boolean puk = ins == Apdu.INS_UNBLOCK_PIN || ins == Apdu.INS_SET_CARD_STATE;
         String what = puk ? "PUK" : "PIN";
         if ((sw & 0xFFF0) == Apdu.SW_VERIFY_FAILED_BASE) {
@@ -437,6 +573,22 @@ public class CardService {
                     ErrorCode.APPLET_NOT_SUPPORTED, ErrorCode.APPLET_NOT_SUPPORTED.defaultMessage(), -1);
             default -> new CardApduException(sw, ErrorCode.CARD_ERROR,
                     "Thẻ trả về lỗi (SW=" + Apdu.swHex(sw) + ").", -1);
+        };
+    }
+
+    /** Lỗi riêng của nhóm lệnh ảnh (0x70–0x75); null = dùng cách ánh xạ chung. */
+    private AppException mapPhotoError(int sw, int ins) {
+        return switch (sw) {
+            case Apdu.SW_FILE_FULL -> new CardApduException(sw, ErrorCode.CARD_ERROR,
+                    "Thẻ không đủ bộ nhớ bền để lưu ảnh. Hãy xóa ảnh cũ hoặc dùng ảnh nhỏ hơn.", -1);
+            case Apdu.SW_NOT_FOUND -> new CardApduException(sw, ErrorCode.NOT_FOUND, "Thẻ chưa có ảnh.", -1);
+            case Apdu.SW_INS_NOT_SUPPORTED -> new CardApduException(sw, ErrorCode.APPLET_NOT_SUPPORTED,
+                    "Applet trên thẻ là bản cũ, chưa hỗ trợ ảnh chân dung. Hãy nạp lại applet (CAP) phiên bản mới.", -1);
+            case Apdu.SW_WRONG_DATA -> new CardApduException(sw, ErrorCode.CARD_ERROR,
+                    "Thẻ từ chối dữ liệu ảnh (sai thứ tự, sai độ dài hoặc sai mã kiểm tra). Hãy ghi lại ảnh.", -1);
+            case Apdu.SW_CONDITIONS_NOT_SATISFIED -> new CardApduException(sw, ErrorCode.INVALID_STATE,
+                    "Thẻ chưa sẵn sàng nhận ảnh (thẻ chưa phát hành, bị khóa hoặc không có phiên ghi ảnh đang mở).", -1);
+            default -> null;
         };
     }
 

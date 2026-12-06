@@ -2,6 +2,9 @@ package com.smartresident.ui.screens;
 
 import com.smartresident.db.Page;
 import com.smartresident.error.AppException;
+import com.smartresident.cards.service.CardIssueService;
+import com.smartresident.cards.service.IssueSession;
+import com.smartresident.ui.components.Dialogs;
 import com.smartresident.error.ErrorCode;
 import com.smartresident.resident.model.Building;
 import com.smartresident.resident.model.ResidentDetail;
@@ -40,15 +43,21 @@ public class ResidentScreen extends ScreenPanel {
     private final BuildingService buildingService = new BuildingService();
     private final boolean canCreate = Guard.can(Permission.RESIDENT_CREATE);
     private final boolean canUpdate = Guard.can(Permission.RESIDENT_UPDATE);
+    private final boolean canIssue = Guard.can(Permission.CARD_ISSUE);
+    private final CardIssueService issueService = new CardIssueService();
 
     private final SearchBar search = new SearchBar("Tìm kiếm", "Mã, tên, điện thoại, căn hộ…");
-    private final JComboBox<String> statusCombo;
+    private final JComboBox<String> statusCombo, cardCombo;
     private final JComboBox<String> buildingCombo;
     private final DataTable table;
     private final PaginationBar pager = new PaginationBar().unit("cư dân");
     private final StateView state;
     private final ResidentDetailPanel detail;
     private final JPanel detailHolder = new JPanel(new BorderLayout());
+
+    /** Bộ lọc trạng thái thẻ: nhãn hiển thị song song với giá trị gửi xuống ResidentFilter. */
+    private static final String[] CARD_FILTER_LABELS = {"Tất cả", "ACTIVE", "PENDING", "BLOCKED", "PREPARING", "REVOKED", "PERSONALIZATION_FAILED", "Chưa có thẻ"};
+    private static final String[] CARD_FILTER_VALUES = {null, "ACTIVE", "PENDING", "BLOCKED", "PREPARING", "REVOKED", "PERSONALIZATION_FAILED", ResidentFilter.NO_CARD};
 
     private List<Building> buildings = List.of();
     private List<ResidentRow> rows = List.of();
@@ -61,7 +70,9 @@ public class ResidentScreen extends ScreenPanel {
 
         // --- hàng tìm kiếm + lọc + nút thêm ---
         statusCombo = search.addFilter("Trạng thái", "Tất cả", "ACTIVE", "INACTIVE", "SUSPENDED");
+        cardCombo = search.addFilter("Thẻ", CARD_FILTER_LABELS);
         buildingCombo = search.addFilter("Tòa", "Tất cả");
+        for (JComboBox<String> cb : java.util.List.of(statusCombo, cardCombo)) cb.setPreferredSize(new Dimension(170, cb.getPreferredSize().height));
         search.onSearch(s -> load(1));
         search.onFilterChange(() -> { if (!muteFilter) load(1); });
         if (canCreate) {
@@ -74,8 +85,8 @@ public class ResidentScreen extends ScreenPanel {
         // --- bảng + phân trang ---
         table = new DataTable("Mã cư dân", "Họ tên", "Điện thoại", "Căn hộ", "Thẻ", "Trạng thái", "Thao tác")
                 .statusColumns(4, 5)
-                .columnWidths(96, 170, 118, 76, 92, 100, 84)
-                .actionColumn(6, r -> canUpdate ? new String[]{"Xem", "Sửa"} : new String[]{"Xem"}, this::onAction);
+                .columnWidths(96, 170, 118, 76, 92, 100, 140)
+                .actionColumn(6, this::actionsFor, this::onAction);
         table.table().setPreferredScrollableViewportSize(new Dimension(700, PAGE_SIZE * (Theme.ROW_HEIGHT + 1)));
         table.onSelect(r -> onRowSelected());
         pager.onPage(this::load);
@@ -89,7 +100,8 @@ public class ResidentScreen extends ScreenPanel {
         state = new StateView(tablePanel);
 
         // --- panel chi tiết ---
-        detail = new ResidentDetailPanel(residents, canUpdate, this::openEdit, this::openStatus, () -> table.clearSelection());
+        detail = new ResidentDetailPanel(residents, canUpdate, canIssue, this::openEdit, this::openStatus,
+                d -> issueCard(d.resident().id(), d.resident().fullName(), d.resident().code()), () -> table.clearSelection());
         detailHolder.setOpaque(false);
         detailHolder.setBorder(BorderFactory.createEmptyBorder(0, Theme.SP_L, 0, 0));
         detailHolder.add(detail, BorderLayout.CENTER);
@@ -133,11 +145,13 @@ public class ResidentScreen extends ScreenPanel {
         if (bi >= 0 && bi < buildings.size()) bid = buildings.get(bi).id();
         String st = statusCombo.getSelectedIndex() <= 0 ? null : (String) statusCombo.getSelectedItem();
         String kw = search.text();
-        return new ResidentFilter(kw.isEmpty() ? null : kw, st, bid, null);
+        int ci = cardCombo.getSelectedIndex();
+        String cs = ci <= 0 ? null : CARD_FILTER_VALUES[ci];
+        return new ResidentFilter(kw.isEmpty() ? null : kw, st, bid, null, cs);
     }
 
     private boolean filtered() {
-        return !search.text().isEmpty() || statusCombo.getSelectedIndex() > 0 || buildingCombo.getSelectedIndex() > 0;
+        return !search.text().isEmpty() || statusCombo.getSelectedIndex() > 0 || cardCombo.getSelectedIndex() > 0 || buildingCombo.getSelectedIndex() > 0;
     }
 
     /** Nạp trang {@code pg} theo bộ lọc hiện tại. Lần đầu / sau lỗi / khi đang trống: hiện Loading; còn lại giữ bảng cũ tới khi có dữ liệu mới. */
@@ -229,10 +243,35 @@ public class ResidentScreen extends ScreenPanel {
         repaint();
     }
 
+    /** Thao tác trên từng hàng; cư dân ACTIVE chưa có thẻ sống có thêm "Cấp thẻ". */
+    private String[] actionsFor(Object[] row) {
+        List<String> a = new ArrayList<>(List.of("Xem"));
+        if (canUpdate) a.add("Sửa");
+        if (canIssue && "ACTIVE".equals(row[5]) && !hasLiveCard((String) row[4])) a.add("Cấp thẻ");
+        return a.toArray(new String[0]);
+    }
+
+    private static boolean hasLiveCard(String cardStatus) {
+        return cardStatus != null && !"REVOKED".equals(cardStatus) && !"PERSONALIZATION_FAILED".equals(cardStatus);
+    }
+
+    /** Mở wizard cấp thẻ với cư dân đã chọn sẵn (bỏ bước chọn cư dân); xong thì làm mới danh sách + chi tiết. */
+    private void issueCard(UUID residentId, String name, String code) {
+        Async.run(() -> issueService.begin(residentId), (IssueSession s) -> {
+            new CardIssueWizardDialog(this, issueService, s, name + " (" + code + ")")
+                    .onSuccess(r -> Toaster.success(this, "Đã cấp thẻ " + r.cardNumber() + " cho " + r.residentName() + "."))
+                    .showWizard();
+            selectedId = residentId;
+            load(page);
+        }, (AppException e) -> Dialogs.error(this, e));
+    }
+
     private void onAction(Object[] row, String action) {
         ResidentRow r = byCode((String) row[0]);
         if (r == null) return;
-        if ("Sửa".equals(action)) {
+        if ("Cấp thẻ".equals(action)) {
+            issueCard(r.id(), r.fullName(), r.code());
+        } else if ("Sửa".equals(action)) {
             openEdit(r.id());
         } else {
             int mi = rows.indexOf(r);
@@ -254,7 +293,7 @@ public class ResidentScreen extends ScreenPanel {
     private void openAdd() {
         Async.run(this, () -> new FormData(buildingService.listActiveBuildings(), null), d -> {
             ResidentFormDialog dlg = new ResidentFormDialog(this, residents, apartments, d.buildings(), null);
-            if (dlg.showDialog() && dlg.saved() != null) afterSaved(dlg.saved(), true);
+            if (dlg.showDialog() && dlg.saved() != null) afterSaved(dlg.saved(), true, dlg);
         });
     }
 
@@ -263,8 +302,17 @@ public class ResidentScreen extends ScreenPanel {
     private void openEdit(UUID id) {
         Async.run(this, () -> new FormData(buildingService.listActiveBuildings(), residents.get(id)), d -> {
             ResidentFormDialog dlg = new ResidentFormDialog(this, residents, apartments, d.buildings(), d.detail());
-            if (dlg.showDialog() && dlg.saved() != null) afterSaved(dlg.saved(), false);
+            if (dlg.showDialog() && dlg.saved() != null) afterSaved(dlg.saved(), false, dlg);
         });
+    }
+
+    private void afterSaved(ResidentRow row, boolean created, ResidentFormDialog dlg) {
+        afterSaved(row, created);
+        if (dlg.photoNote() != null) Toaster.warn(this, dlg.photoNote());
+        // ảnh vừa lưu/đổi: nếu thẻ của cư dân đang ở đầu đọc thì mời ghi ảnh lên thẻ luôn
+        else if (dlg.photoChanged() && canUpdate && dlg.photoAdded()) {
+            PhotoCardSync.offerAfterSave(this, row.id(), row.fullName(), () -> showDetail(row.id()));
+        }
     }
 
     private void afterSaved(ResidentRow row, boolean created) {
@@ -297,6 +345,15 @@ public class ResidentScreen extends ScreenPanel {
                 if (table.rowCount() > 0) {
                     state.showContent();
                     table.table().setRowSelectionInterval(0, 0);
+                }
+                return null;
+            }
+            case "no-card": {   // lọc "Chưa có thẻ" + mở chi tiết hàng đầu (xem nút Cấp thẻ)
+                ResidentFilter nf = new ResidentFilter(null, "ACTIVE", null, null, ResidentFilter.NO_CARD);
+                List<ResidentRow> nc = residents.search(nf, 1, 1).items();
+                if (!nc.isEmpty()) {
+                    detailHolder.setVisible(true);
+                    detail.load(nc.get(0).id());
                 }
                 return null;
             }
