@@ -180,6 +180,8 @@ public class CardScreen extends ScreenPanel {
         }
         applying = true;
         table.setRows(data);
+        ResidentTableStyle.apply(table.table(), ResidentTableStyle.Kind.CODE, ResidentTableStyle.Kind.NAME,
+                ResidentTableStyle.Kind.CHIP, ResidentTableStyle.Kind.CHIP);
         applying = false;
         pager.update(p.page(), p.pageSize(), p.total());
         if (rows.isEmpty()) {

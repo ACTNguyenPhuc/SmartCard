@@ -17,6 +17,7 @@ import com.smartresident.security.Guard;
 import com.smartresident.security.Permission;
 import com.smartresident.ui.components.Buttons;
 import com.smartresident.ui.components.DataTable;
+import com.smartresident.ui.components.KpiCard;
 import com.smartresident.ui.components.PaginationBar;
 import com.smartresident.ui.components.SearchBar;
 import com.smartresident.ui.components.StateView;
@@ -65,6 +66,12 @@ public class ResidentScreen extends ScreenPanel {
     private boolean muteFilter, suppressSelect;
     private UUID selectedId;
 
+    /** Dải KPI tổng quan phía trên (bấm thẻ để lọc nhanh). */
+    private final KpiCard kpiTotal = new KpiCard("Tổng cư dân", "—", "users", Theme.PRIMARY);
+    private final KpiCard kpiActive = new KpiCard("Đang hoạt động", "—", "user-check", Theme.SUCCESS);
+    private final KpiCard kpiCard = new KpiCard("Thẻ đang hoạt động", "—", "id-card", Theme.hex("#7C3AED"));
+    private final KpiCard kpiNoCard = new KpiCard("Chưa có thẻ", "—", "triangle-exclamation", Theme.WARNING);
+
     public ResidentScreen() {
         setLayout(new BorderLayout(0, Theme.SP_L));
 
@@ -80,12 +87,22 @@ public class ResidentScreen extends ScreenPanel {
             add.addActionListener(e -> openAdd());
             search.addTrailing(add);
         }
-        add(ResidentUiKit.flushLeft(search, 16), BorderLayout.NORTH);
+        JPanel kpis = new JPanel(new GridLayout(1, 4, Theme.SP_L, 0));
+        kpis.setOpaque(false);
+        kpis.add(kpiClickable(kpiTotal, () -> resetFilters(0, 0)));
+        kpis.add(kpiClickable(kpiActive, () -> resetFilters(1, 0)));
+        kpis.add(kpiClickable(kpiCard, () -> resetFilters(0, 1)));
+        kpis.add(kpiClickable(kpiNoCard, () -> resetFilters(0, CARD_FILTER_LABELS.length - 1)));
+        JPanel north = new JPanel(new BorderLayout(0, Theme.SP_L));
+        north.setOpaque(false);
+        north.add(kpis, BorderLayout.NORTH);
+        north.add(ResidentUiKit.flushLeft(search, 16), BorderLayout.CENTER);
+        add(north, BorderLayout.NORTH);
 
         // --- bảng + phân trang ---
         table = new DataTable("Mã cư dân", "Họ tên", "Điện thoại", "Căn hộ", "Thẻ", "Trạng thái", "Thao tác")
                 .statusColumns(4, 5)
-                .columnWidths(96, 170, 118, 76, 92, 100, 140)
+                .columnWidths(90, 210, 118, 86, 100, 100, 140)
                 .actionColumn(6, this::actionsFor, this::onAction);
         table.table().setPreferredScrollableViewportSize(new Dimension(700, PAGE_SIZE * (Theme.ROW_HEIGHT + 1)));
         table.onSelect(r -> onRowSelected());
@@ -118,7 +135,49 @@ public class ResidentScreen extends ScreenPanel {
 
     @Override public void onShow() {
         loadBuildings();
+        loadStats();
         load(page);
+    }
+
+    // ------------------------------------------------------------------ KPI
+
+    private record Stats(int total, int active, int card, int noCard) {}
+
+    private void loadStats() {
+        Async.run(() -> new Stats(
+                countOf(new ResidentFilter(null, null, null, null, null)),
+                countOf(new ResidentFilter(null, "ACTIVE", null, null, null)),
+                countOf(new ResidentFilter(null, null, null, null, "ACTIVE")),
+                countOf(new ResidentFilter(null, "ACTIVE", null, null, ResidentFilter.NO_CARD))), st -> {
+            kpiTotal.setValue(String.valueOf(st.total()));
+            kpiActive.setValue(String.valueOf(st.active()));
+            kpiCard.setValue(String.valueOf(st.card()));
+            kpiNoCard.setValue(String.valueOf(st.noCard()));
+        }, e -> { /* KPI chỉ mang tính tham khảo */ });
+    }
+
+    private int countOf(ResidentFilter f) { return residents.search(f, 1, 1).total(); }
+
+    private JComponent kpiClickable(KpiCard c, Runnable onClick) {
+        c.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        c.setToolTipText("Bấm để lọc nhanh");
+        c.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) { onClick.run(); }
+        });
+        return c;
+    }
+
+    /** Đặt nhanh bộ lọc trạng thái / thẻ (chỉ số combo), xóa các lọc khác rồi nạp trang 1. */
+    private void resetFilters(int statusIdx, int cardIdx) {
+        muteFilter = true;
+        try {
+            statusCombo.setSelectedIndex(statusIdx);
+            cardCombo.setSelectedIndex(cardIdx);
+            buildingCombo.setSelectedIndex(0);
+        } finally {
+            muteFilter = false;
+        }
+        load(1);
     }
 
     // ------------------------------------------------------------------ nạp dữ liệu
@@ -190,6 +249,7 @@ public class ResidentScreen extends ScreenPanel {
         suppressSelect = true;
         try {
             table.setRows(data);
+            ResidentTableStyle.apply(table.table());
         } finally {
             suppressSelect = false;
         }
@@ -262,6 +322,7 @@ public class ResidentScreen extends ScreenPanel {
                     .onSuccess(r -> Toaster.success(this, "Đã cấp thẻ " + r.cardNumber() + " cho " + r.residentName() + "."))
                     .showWizard();
             selectedId = residentId;
+            loadStats();
             load(page);
         }, (AppException e) -> Dialogs.error(this, e));
     }
@@ -308,10 +369,21 @@ public class ResidentScreen extends ScreenPanel {
 
     private void afterSaved(ResidentRow row, boolean created, ResidentFormDialog dlg) {
         afterSaved(row, created);
-        if (dlg.photoNote() != null) Toaster.warn(this, dlg.photoNote());
-        // ảnh vừa lưu/đổi: nếu thẻ của cư dân đang ở đầu đọc thì mời ghi ảnh lên thẻ luôn
-        else if (dlg.photoChanged() && canUpdate && dlg.photoAdded()) {
-            PhotoCardSync.offerAfterSave(this, row.id(), row.fullName(), () -> showDetail(row.id()));
+        // sửa hồ sơ: nếu thẻ của cư dân đang ở đầu đọc thì mời cập nhật thông tin (mã hóa AES) trên thẻ
+        Runnable infoOffer = () -> {
+            if (!created && canUpdate) InfoCardSync.offerAfterSave(this, row.id(), row.fullName(), () -> showDetail(row.id()));
+        };
+        if (dlg.photoNote() != null) {
+            Toaster.warn(this, dlg.photoNote());
+            infoOffer.run();
+        } else if (dlg.photoChanged() && canUpdate && dlg.photoAdded()) {
+            // ảnh vừa lưu/đổi: mời ghi ảnh lên thẻ luôn, rồi tới thông tin
+            PhotoCardSync.offerAfterSave(this, row.id(), row.fullName(), () -> {
+                showDetail(row.id());
+                infoOffer.run();
+            });
+        } else {
+            infoOffer.run();
         }
     }
 
@@ -320,6 +392,7 @@ public class ResidentScreen extends ScreenPanel {
         selectedId = row.id();
         // thêm mới: không có bộ lọc thì nhảy tới trang cuối (mã tăng dần) để thấy ngay hàng mới
         int target = created && !filtered() ? Math.max(1, (total + 1 + PAGE_SIZE - 1) / PAGE_SIZE) : page;
+        loadStats();
         load(target);
     }
 
@@ -329,6 +402,7 @@ public class ResidentScreen extends ScreenPanel {
             ResidentRow r = dlg.saved();
             Toaster.success(this, "Đã chuyển " + r.code() + " sang trạng thái " + r.status());
             selectedId = r.id();
+            loadStats();
             load(page);
         }
     }

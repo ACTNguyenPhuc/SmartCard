@@ -37,6 +37,7 @@ public class KpiCard extends JPanel {
         text.add(this.value);
         if (icon != null) {
             text.add(Box.createVerticalStrut(2));
+            this.hint.setVisible(false);   // chỉ hiện khi có ghi chú
             text.add(this.hint);
         }
         add(text, BorderLayout.CENTER);
@@ -57,6 +58,7 @@ public class KpiCard extends JPanel {
     /** Dòng ghi chú dưới giá trị; {@code color} null = màu phụ mặc định. */
     public void setHint(String text, Color color) {
         hint.setText(text == null || text.isBlank() ? " " : text);
+        hint.setVisible(text != null && !text.isBlank());
         hint.setForeground(color == null ? Theme.TEXT_SECONDARY : color);
     }
 

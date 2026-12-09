@@ -65,7 +65,7 @@ public class SearchBar extends JPanel {
     /** Thêm combo lọc; options[0] nên là "Tất cả". */
     public JComboBox<String> addFilter(String label, String... options) {
         JComboBox<String> cb = new JComboBox<>(options);
-        cb.setPreferredSize(new Dimension(260, Theme.CONTROL_HEIGHT));
+        cb.setPreferredSize(new Dimension(190, Theme.CONTROL_HEIGHT));
         cb.addActionListener(e -> onFilter.run());
         filters.add(cb);
         left.add(labeled(label, cb));

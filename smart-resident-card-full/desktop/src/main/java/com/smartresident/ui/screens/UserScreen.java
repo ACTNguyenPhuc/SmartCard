@@ -44,7 +44,8 @@ public class UserScreen extends ScreenPanel implements UserDetailPanel.Actions {
     private final JPanel listBody = new JPanel(new BorderLayout(0, 12));
     private final StateView state = new StateView(listBody);
     private final UserDetailPanel detail = new UserDetailPanel(this);
-    private final UserMatrixPanel matrix = new UserMatrixPanel(svc);
+    private final PermissionHistoryPanel permHistory = new PermissionHistoryPanel();
+    private final UserMatrixPanel matrix = new UserMatrixPanel(svc, permHistory::reload);
 
     private final Map<String, UserRecord> byId = new HashMap<>();
     private List<RoleInfo> roles = List.of();
@@ -60,6 +61,7 @@ public class UserScreen extends ScreenPanel implements UserDetailPanel.Actions {
         Async.run(svc::roles, r -> roles = r, e -> { /* danh sách vai trò chỉ cần cho hộp thoại; lỗi sẽ hiện khi tải bảng */ });
         load(1, null);
         matrix.reload();
+        permHistory.reload();
     }
 
     // ------------------------------------------------------------------------------------------ dựng UI
@@ -76,6 +78,7 @@ public class UserScreen extends ScreenPanel implements UserDetailPanel.Actions {
         tabs.setBackground(Theme.BG);
         tabs.addTab("Người dùng", buildUsersTab());
         tabs.addTab("Ma trận phân quyền", pad(matrix));
+        tabs.addTab("Lịch sử phân quyền", pad(permHistory));
         return tabs;
     }
 

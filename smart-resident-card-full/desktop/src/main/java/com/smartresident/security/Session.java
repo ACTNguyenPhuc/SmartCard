@@ -16,7 +16,7 @@ public final class Session {
     private final String username;
     private final String fullName;
     private final Role role;
-    private final Set<Permission> permissions;
+    private volatile Set<Permission> permissions;
     private final LocalDateTime loginAt = LocalDateTime.now();
     private final String workstation;
     private volatile UUID sessionRecordId;   // user_session.session_id nếu có ghi vào DB
@@ -27,10 +27,11 @@ public final class Session {
         this.fullName = fullName;
         this.role = role;
         this.workstation = workstation;
-        Set<Permission> p = EnumSet.noneOf(Permission.class);
-        for (Permission x : Permission.values()) if (x.grantedTo(role)) p.add(x);
-        this.permissions = p;
+        this.permissions = com.smartresident.admin.PermissionStore.effective(role);   // quyền hiệu lực (DB), mặc định nếu lỗi
     }
+
+    /** Áp dụng ngay quyền mới (khi ma trận phân quyền của vai trò này vừa được chỉnh sửa). */
+    public void refreshPermissions(Set<Permission> p) { this.permissions = p.isEmpty() ? EnumSet.noneOf(Permission.class) : EnumSet.copyOf(p); }
 
     public static Session start(UUID userId, String username, String fullName, Role role, String workstation) {
         Session s = new Session(userId, username, fullName, role, workstation);
@@ -53,5 +54,5 @@ public final class Session {
     public UUID sessionRecordId() { return sessionRecordId; }
     public void sessionRecordId(UUID id) { this.sessionRecordId = id; }
     public boolean has(Permission p) { return permissions.contains(p); }
-    public Set<Permission> permissions() { return EnumSet.copyOf(permissions); }
+    public Set<Permission> permissions() { Set<Permission> p = permissions; return p.isEmpty() ? EnumSet.noneOf(Permission.class) : EnumSet.copyOf(p); }
 }

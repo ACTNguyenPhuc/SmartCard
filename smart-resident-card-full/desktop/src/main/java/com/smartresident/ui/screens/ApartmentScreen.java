@@ -12,6 +12,7 @@ import com.smartresident.security.Guard;
 import com.smartresident.security.Permission;
 import com.smartresident.ui.components.Buttons;
 import com.smartresident.ui.components.DataTable;
+import com.smartresident.ui.components.KpiCard;
 import com.smartresident.ui.components.Dialogs;
 import com.smartresident.ui.components.PaginationBar;
 import com.smartresident.ui.components.SearchBar;
@@ -53,6 +54,11 @@ public class ApartmentScreen extends ScreenPanel {
     private boolean muteFilter, suppressSelect;
     private UUID selectedId;
 
+    private final KpiCard kpiTotal = new KpiCard("Tổng căn hộ", "—", "building", Theme.PRIMARY);
+    private final KpiCard kpiActive = new KpiCard("Đang hoạt động", "—", "circle-check", Theme.SUCCESS);
+    private final KpiCard kpiOccupied = new KpiCard("Có cư dân", "—", "users", Theme.hex("#7C3AED"));
+    private final KpiCard kpiVacant = new KpiCard("Căn trống", "—", "door-open", Theme.WARNING);
+
     /** Giá trị số hiển thị dạng chữ nhưng sắp xếp theo số (tầng, diện tích). */
     private record Num(double value, String text) implements Comparable<Num> {
         @Override public int compareTo(Num o) { return Double.compare(value, o.value); }
@@ -65,14 +71,28 @@ public class ApartmentScreen extends ScreenPanel {
         buildingCombo = search.addFilter("Tòa", "Tất cả");
         floorCombo = search.addFilter("Tầng", "Tất cả");
         statusCombo = search.addFilter("Trạng thái", "Tất cả", "ACTIVE", "INACTIVE");
+        for (JComboBox<String> cb : java.util.List.of(buildingCombo, floorCombo, statusCombo)) cb.setPreferredSize(new Dimension(150, cb.getPreferredSize().height));
         search.onSearch(s -> load(1));
         search.onFilterChange(() -> { if (!muteFilter) load(1); });
         if (canManage) {
+            JButton addBuilding = Buttons.secondary("Thêm tòa nhà", "building");
+            addBuilding.addActionListener(e -> openAddBuilding());
+            search.addTrailing(addBuilding);
             JButton add = Buttons.primary("Thêm căn hộ", "plus");
             add.addActionListener(e -> openAdd());
             search.addTrailing(add);
         }
-        add(ResidentUiKit.flushLeft(search, 16), BorderLayout.NORTH);
+        JPanel kpis = new JPanel(new GridLayout(1, 4, Theme.SP_L, 0));
+        kpis.setOpaque(false);
+        kpis.add(kpiTotal);
+        kpis.add(kpiActive);
+        kpis.add(kpiOccupied);
+        kpis.add(kpiVacant);
+        JPanel north = new JPanel(new BorderLayout(0, Theme.SP_L));
+        north.setOpaque(false);
+        north.add(kpis, BorderLayout.NORTH);
+        north.add(ResidentUiKit.flushLeft(search, 16), BorderLayout.CENTER);
+        add(north, BorderLayout.NORTH);
 
         table = new DataTable("Tòa", "Tầng", "Mã căn", "Diện tích (m²)", "Trạng thái", "Cư dân liên quan", "Thao tác")
                 .statusColumns(4)
@@ -114,7 +134,27 @@ public class ApartmentScreen extends ScreenPanel {
 
     @Override public void onShow() {
         loadFilterOptions();
+        loadStats();
         load(page);
+    }
+
+    private record Stats(int total, int active, int occupied, int vacant) {}
+
+    private void loadStats() {
+        Async.run(() -> {
+            List<ApartmentRow> all = apartments.search(ApartmentFilter.none(), 1, 200).items();
+            int active = 0, occ = 0, vac = 0;
+            for (ApartmentRow r : all) {
+                if ("ACTIVE".equals(r.status())) active++;
+                if (r.residentCount() > 0) occ++; else if ("ACTIVE".equals(r.status())) vac++;
+            }
+            return new Stats(all.size(), active, occ, vac);
+        }, st -> {
+            kpiTotal.setValue(String.valueOf(st.total()));
+            kpiActive.setValue(String.valueOf(st.active()));
+            kpiOccupied.setValue(String.valueOf(st.occupied()));
+            kpiVacant.setValue(String.valueOf(st.vacant()));
+        }, e -> { /* KPI chỉ mang tính tham khảo */ });
     }
 
     // ------------------------------------------------------------------ nạp dữ liệu
@@ -206,6 +246,7 @@ public class ApartmentScreen extends ScreenPanel {
         suppressSelect = true;
         try {
             table.setRows(data);
+            ResidentTableStyle.apply(table.table(), ResidentTableStyle.Kind.CHIP, null, ResidentTableStyle.Kind.CODE);
         } finally {
             suppressSelect = false;
         }
@@ -220,6 +261,15 @@ public class ApartmentScreen extends ScreenPanel {
             showDetail(selectedId);
         } else {
             hideDetail();
+        }
+    }
+
+    private void openAddBuilding() {
+        BuildingFormDialog dlg = new BuildingFormDialog(this, buildingService);
+        if (dlg.showDialog() && dlg.saved() != null) {
+            Toaster.success(this, "Đã thêm tòa " + dlg.saved().label());
+            loadFilterOptions();
+            loadStats();
         }
     }
 

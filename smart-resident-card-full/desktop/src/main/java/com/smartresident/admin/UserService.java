@@ -91,7 +91,11 @@ public class UserService {
     /** Ma trận role x permission đọc từ role_permission (UI-12b). */
     public PermissionMatrix permissionMatrix() {
         Guard.require(Permission.USER_MANAGE);
-        return Db.tx(c -> {
+        return Db.tx(this::permissionMatrixTx);
+    }
+
+    PermissionMatrix permissionMatrixTx(Connection c) throws SQLException {
+        {
             List<RoleInfo> roles = loadRoles(c);
             List<PermissionInfo> perms = new ArrayList<>();
             try (PreparedStatement ps = c.prepareStatement(
@@ -113,7 +117,7 @@ public class UserService {
                 }
             }
             return new PermissionMatrix(roles, perms, g);
-        });
+        }
     }
 
     /** Lịch sử thay đổi của một user (audit_log theo entity USER = username), mới nhất trước. */

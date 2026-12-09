@@ -154,6 +154,19 @@ CREATE TABLE IF NOT EXISTS user_role_history (
 );
 CREATE INDEX IF NOT EXISTS ix_user_role_history_user ON user_role_history (user_id, event_time DESC);
 
+-- Lịch sử chỉnh sửa / khôi phục mặc định ma trận phân quyền (bất biến)
+CREATE TABLE IF NOT EXISTS role_permission_history (
+    history_id    BIGSERIAL   PRIMARY KEY,
+    role_id       UUID        NOT NULL REFERENCES app_role   (role_id)       ON DELETE RESTRICT,
+    permission_id UUID        NOT NULL REFERENCES permission (permission_id) ON DELETE RESTRICT,
+    action        VARCHAR(15) NOT NULL,
+    reason        TEXT,
+    actor_id      UUID        REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    event_time    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_role_permission_history_action CHECK (action IN ('GRANTED','REVOKED','RESET_GRANTED','RESET_REVOKED'))
+);
+CREATE INDEX IF NOT EXISTS ix_role_permission_history_time ON role_permission_history (event_time DESC);
+
 -- FR-01 / 3.3: phiên làm việc (đăng nhập, đăng xuất, máy trạm)
 CREATE TABLE IF NOT EXISTS user_session (
     session_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -271,9 +284,9 @@ CREATE TABLE IF NOT EXISTS card_key (
     card_id     UUID         NOT NULL REFERENCES resident_card (card_id) ON DELETE RESTRICT,
     key_label   VARCHAR(10)  NOT NULL,                             -- nhãn hiển thị 'K-03'; NULL khi INSERT -> trigger tự gán theo thứ tự khóa của thẻ
     public_key  BYTEA        NOT NULL,                             -- X.509 SubjectPublicKeyInfo DER
-    algorithm   VARCHAR(30)  NOT NULL DEFAULT 'ECDSA-P256-SHA256',
-    key_size    INTEGER      NOT NULL DEFAULT 256,
-    fingerprint VARCHAR(64)  NOT NULL,                             -- hex thường SHA-256 của điểm 65 byte 04||X||Y
+    algorithm   VARCHAR(30)  NOT NULL DEFAULT 'RSA2048-SHA256',
+    key_size    INTEGER      NOT NULL DEFAULT 2048,
+    fingerprint VARCHAR(64)  NOT NULL,                             -- hex thường SHA-256 của modulus(256 B)||exponent(3 B)
     status      VARCHAR(12)  NOT NULL DEFAULT 'GENERATED',
     valid_from  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     valid_to    TIMESTAMPTZ,
@@ -295,7 +308,7 @@ CREATE TABLE IF NOT EXISTS card_challenge (
     card_id      UUID         NOT NULL REFERENCES resident_card (card_id) ON DELETE RESTRICT,
     key_id       UUID         REFERENCES card_key (key_id) ON DELETE RESTRICT,
     nonce_hash   BYTEA        NOT NULL,                            -- SHA-256(nonce); không lưu nonce rõ
-    operation    VARCHAR(30)  NOT NULL,                            -- CARD_AUTH, CARD_PRESENCE, PAYMENT, PARCEL_HANDOVER, FACILITY_CHECKIN, FACILITY_CHECKOUT
+    operation    VARCHAR(30)  NOT NULL,                            -- CARD_AUTH, CARD_PRESENCE, PAYMENT, PARCEL_HANDOVER, FACILITY_CHECKIN, FACILITY_CHECKOUT, TOPUP
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
     expires_at   TIMESTAMPTZ  NOT NULL,
     used_at      TIMESTAMPTZ,
@@ -725,7 +738,7 @@ BEGIN
         FOR EACH ROW EXECUTE FUNCTION src_card_key_label();
 
     FOREACH t IN ARRAY ARRAY[
-        'wallet_transaction','audit_log','service_request_history','card_status_history','user_role_history']
+        'wallet_transaction','audit_log','service_request_history','card_status_history','user_role_history','role_permission_history']
     LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS trg_%1$s_immutable ON %1$I', t);
         EXECUTE format('CREATE TRIGGER trg_%1$s_immutable BEFORE UPDATE OR DELETE ON %1$I '
@@ -740,7 +753,7 @@ $$;
 COMMENT ON TABLE  wallet_transaction IS 'Ledger bất biến (trigger chặn UPDATE/DELETE). Sửa sai bằng REVERSAL. Số dư authoritative = wallet_account.balance, đối soát qua v_wallet_reconciliation.';
 COMMENT ON COLUMN wallet_transaction.ledger_delta IS 'Cột sinh: +amount (CREDIT) / -amount (DEBIT) nếu status APPROVED hoặc REVERSED, ngược lại 0.';
 COMMENT ON TABLE  audit_log IS 'Nhật ký bất biến (trigger chặn UPDATE/DELETE). Không ghi PIN/password/private key/nonce vào details.';
-COMMENT ON COLUMN card_key.public_key  IS 'X.509 SubjectPublicKeyInfo DER của khóa ECDSA P-256 (private key chỉ ở chip).';
-COMMENT ON COLUMN card_key.fingerprint IS 'Hex thường (64 ký tự) của SHA-256 trên điểm công khai không nén 65 byte 04||X||Y.';
+COMMENT ON COLUMN card_key.public_key  IS 'X.509 SubjectPublicKeyInfo DER của khóa RSA-2048 (private key chỉ ở chip).';
+COMMENT ON COLUMN card_key.fingerprint IS 'Hex thường (64 ký tự) của SHA-256 trên khóa công khai RSA dạng thô modulus(256 B)||exponent(3 B).';
 COMMENT ON COLUMN card_challenge.nonce_hash IS 'SHA-256(nonce) dạng BYTEA; nonce rõ không bao giờ lưu.';
 COMMENT ON COLUMN app_user.password_hash IS 'bcrypt (jBCrypt, cost 10) - không plaintext.';
