@@ -208,7 +208,7 @@ public class PaymentService {
 
     /**
      * Đường ký ngoài (test/JCA): {@code signedPayload} là payload do bên ký nhận (thường chính {@link PaymentRequest#payloadToSign()}),
-     * {@code signature} là chữ ký DER SHA256withECDSA trên đúng payload đó. Payload bị sửa (vd đổi số tiền) hoặc chữ ký sai
+     * {@code signature} là chữ ký RSA SHA256withRSA trên đúng payload đó. Payload bị sửa (vd đổi số tiền) hoặc chữ ký sai
      * -> REJECTED, không ghi nợ.
      */
     public PaymentResult confirmPayment(PaymentRequest req, byte[] signedPayload, byte[] signature) {

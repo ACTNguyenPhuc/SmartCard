@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Smart Resident Card v2 — Sơ đồ PIN, PUK, RSA xác thực, Recovery</title>
+<style>
+  :root { --navy:#1e3a6e; --ink:#0f172a; --muted:#475569; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:28px; background:#eef2f7; font-family:"Segoe UI",system-ui,sans-serif; color:var(--ink); }
+  h1 { font-size:22px; margin:0 0 4px; } .sub { color:var(--muted); margin:0 0 22px; font-size:14px; }
+  .panel { background:#fff; border:1.5px solid #bcd0f0; border-radius:14px; margin-bottom:22px; overflow:hidden; box-shadow:0 2px 8px rgba(30,58,110,.08); }
+  .panel > h2 { margin:0; background:var(--navy); color:#fff; font-size:17px; padding:10px 18px; }
+  .panel .body { padding:14px 16px 6px; } svg { width:100%; height:auto; display:block; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:22px; } @media (max-width:1100px){ .row{grid-template-columns:1fr;} }
+  .notes { display:grid; grid-template-columns:1fr 1fr; gap:14px; padding:0 16px 16px; } .notes.one { grid-template-columns:1fr; }
+  .note { border-radius:10px; padding:10px 14px; font-size:13px; line-height:1.5; } .note b { display:block; margin-bottom:3px; font-size:14px; }
+  .ok { background:#e7f7ec; border:1.5px solid #86d09a; } .warn { background:#fff6dc; border:1.5px solid #f0c24f; }
+  .note ul { margin:4px 0 0; padding-left:18px; }
+  svg text { font-family:"Segoe UI",system-ui,sans-serif; }
+</style>
+</head>
+<body>
+<h1>Smart Resident Card v2 — sơ đồ khóa và xác thực</h1>
+<p class="sub">Khớp <code>docs/APDU_SPEC.md</code> và <code>docs/KEY_MANAGEMENT.md</code>. Màu: xanh dương = PIN, cam = PUK, tím = MK, xanh lá = DEK / thành công, ngọc = RSA xác thực, đỏ = lỗi/từ chối, xám = bước xử lý.</p>
+
+<div class="panel"><h2>1. Khởi tạo thẻ — sinh và bọc khóa</h2><div class="body"><svg id="p1" viewBox="0 0 930 670"></svg></div>
+<div class="notes">
+  <div class="note ok"><b>Tóm tắt kiến trúc</b><ul><li>PIN và PUK dùng chung PBKDF2-HMAC-SHA256 trên thẻ nhưng salt riêng.</li><li>MK, DEK sinh ngẫu nhiên trên thẻ; MK được bọc bằng 3 đường: PIN, PUK, Recovery.</li><li>Khóa riêng RSA xác thực được bọc bằng MK thành <code>W_AUTH</code> (khóa rõ bị xóa) nên chỉ dùng được sau khi nhập PIN; nó không nằm trong escrow/<code>W_recovery</code> và không bao giờ rời thẻ.</li></ul></div>
+  <div class="note warn"><b>Lưu ý bảo mật</b><ul><li>PIN mặc định là hằng số công khai: applet chặn đọc dữ liệu và ký giao dịch tới khi cư dân đổi PIN.</li><li>PBKDF2 chỉ làm chậm brute-force, không chống được dump EEPROM với PIN số ngắn.</li></ul></div>
+</div></div>
+
+<div class="row">
+  <div class="panel"><h2>2. Đăng nhập bằng PIN &amp; đổi PIN</h2><div class="body"><svg id="p2" viewBox="0 0 450 700"></svg></div></div>
+  <div class="panel"><h2>3. Quên PIN — khôi phục bằng PUK</h2><div class="body"><svg id="p3" viewBox="0 0 450 700"></svg></div>
+    <div class="notes one"><div class="note warn"><b>Lưu ý bảo mật</b><ul><li>PUK nên dài và ngẫu nhiên (8–16 số, hệ thống cấp 12 số); giới hạn 5 lần thử trên thẻ.</li><li>Đổi PIN / mở khóa chỉ thay <code>W_PIN</code>; <code>MK</code>, <code>DEK</code>, dữ liệu đã mã hóa không đổi.</li></ul></div></div></div>
+</div>
+
+<div class="panel"><h2>4. Xác thực thẻ bằng RSA-PSS (challenge–response)</h2><div class="body"><svg id="p4" viewBox="0 0 930 726"></svg></div>
+<div class="notes">
+  <div class="note ok"><b>Thứ tự xác thực</b><ul><li><b style="display:inline">PIN trước</b>: thẻ giải mã khóa riêng RSA (W_AUTH) bằng MK; không PIN thì thẻ không ký (6982).</li><li><b style="display:inline">RSA sau</b> chứng minh <i>thẻ thật</i> (khóa riêng nằm trong thẻ). Giao dịch (INS 41) cần thêm PIN đã đổi khỏi mặc định.</li></ul></div>
+  <div class="note warn"><b>Chống replay</b><ul><li>Nonce 32 B dùng một lần (khóa dòng <code>FOR UPDATE</code>), có TTL; backend chỉ lưu SHA-256(nonce).</li><li>Payload ràng buộc challenge_id, card_id, key_id; PSS có salt ngẫu nhiên nên mỗi chữ ký khác nhau.</li></ul></div>
+</div></div>
+
+<div class="panel"><h2>5. Recovery workflow — mất thẻ, khôi phục Master Key sang thẻ mới</h2><div class="body"><svg id="p5" viewBox="0 0 950 900"></svg></div>
+<div class="notes">
+  <div class="note ok"><b>Kết quả</b><ul><li><code>MK</code>, <code>DEK</code> và dữ liệu mã hóa giữ nguyên, không mã hóa lại.</li><li>Khóa RSA xác thực của thẻ mới là khóa mới; khóa thẻ cũ bị thu hồi.</li></ul></div>
+  <div class="note warn"><b>Giới hạn demo</b><ul><li>Khóa Recovery nằm trong KeyStore trên đĩa (mô phỏng HSM, không có ranh giới phần cứng).</li><li>MK chỉ tồn tại trong RAM Recovery Service lúc thực hiện và được xóa ngay sau đó.</li></ul></div>
+</div></div>
+
+<script>
+const NS = "http://www.w3.org/2000/svg";
+const C = {
+  pin:{f:"#dbeafe",s:"#60a5fa"}, puk:{f:"#ffe6cf",s:"#fb923c"}, mk:{f:"#ecdcfb",s:"#a855f7"}, dek:{f:"#dcfce7",s:"#4ade80"},
+  rsa:{f:"#d3f6fb",s:"#22b8cf"}, gray:{f:"#f1f5f9",s:"#94a3b8"}, bad:{f:"#fee2e2",s:"#f87171"}, ok:{f:"#d5f5dc",s:"#34a853"},
+  warn:{f:"#fff3cd",s:"#e0a800"}, db:{f:"#e0e7ff",s:"#818cf8"}
+};
+function mk(p, n, a, t){ const e=document.createElementNS(NS,n); for(const k in a) e.setAttribute(k,a[k]); if(t!==undefined) e.textContent=t; p.appendChild(e); return e; }
+function setup(svg){
+  const d=mk(svg,"defs",{});
+  const m=mk(d,"marker",{id:"ar"+svg.id,viewBox:"0 0 10 10",refX:"9",refY:"5",markerWidth:"7",markerHeight:"7",orient:"auto-start-reverse"});
+  mk(m,"path",{d:"M0,0 L10,5 L0,10 z",fill:"#334155"});
+}
+/** hộp tự co theo số dòng; dòng đầu in đậm */
+function box(svg,x,y,w,cls,lines,o={}){
+  const fs=o.fs||12.5, lh=fs+3.5;
+  const maxc=Math.floor((w-18)/(fs*0.5)); const wrapped=[], bold=[];
+  lines.forEach((t,i)=>{ const words=t.split(" "); let cur="", first=true;
+    words.forEach(wd=>{ if((cur+" "+wd).trim().length>maxc && cur){ wrapped.push(cur); bold.push(i===0&&first); first=false; cur=wd; } else cur=(cur+" "+wd).trim(); });
+    wrapped.push(cur); bold.push(i===0&&first); });
+  lines=wrapped; const h=Math.max(o.h||0,lines.length*lh+14);
+  const g=mk(svg,"g",{});
+  mk(g,"rect",{x,y,width:w,height:h,rx:o.rx??9,fill:C[cls].f,stroke:C[cls].s,"stroke-width":1.7});
+  lines.forEach((t,i)=>mk(g,"text",{x:o.left?x+10:x+w/2,y:y+(h-lines.length*lh)/2+lh*(i+.78),"text-anchor":o.left?"start":"middle","font-size":fs,"font-weight":(bold[i]&&!o.flat)?700:400,fill:"#0f172a"},t));
+  return {x,y,w,h,cx:x+w/2,cy:y+h/2,l:[x,y+h/2],r:[x+w,y+h/2],t:[x+w/2,y],b:[x+w/2,y+h]};
+}
+function arrow(svg,pts,label,o={}){
+  mk(svg,"path",{d:"M"+pts.map(p=>p.join(",")).join(" L"),fill:"none",stroke:o.color||"#334155","stroke-width":1.7,"stroke-dasharray":o.dash||"","marker-end":"url(#ar"+svg.id+")"});
+  if(label){ const a=pts[Math.floor((pts.length-1)/2)], b=pts[Math.floor((pts.length-1)/2)+1];
+    mk(svg,"text",{x:(a[0]+b[0])/2+(o.dx||6),y:(a[1]+b[1])/2+(o.dy||-5),"font-size":11.5,fill:o.color||"#334155","text-anchor":o.anchor||"start","font-weight":600},label); }
+}
+function title(svg,x,y,t,w){ mk(svg,"text",{x,y,"font-size":13.5,"font-weight":700,fill:"#1e3a6e"},t); }
+const H=(a,b)=>[[a.r[0],a.r[1]],[b.l[0],b.l[1]]];         // ngang trái->phải
+const V=(a,b)=>[[a.b[0],a.b[1]],[b.t[0],b.t[1]]];         // dọc trên->dưới
+
+/* ================= 1. Khởi tạo thẻ ================= */
+(function(){ const s=document.getElementById("p1"); setup(s);
+  const X=[10,195,380,565,750], W=170;
+  title(s,10,16,"Đường PIN (PBKDF2 chạy trên thẻ)");
+  let a=box(s,X[0],26,W,"pin",["PIN mặc định","(hằng số cấu hình, ví dụ 123456)"],{h:66});
+  let b=box(s,X[1],26,W,"gray",["PBKDF2-HMAC-SHA256","salt_pin 16 B, kdfIter vòng"],{h:66});
+  let c=box(s,X[2],26,W,"pin",["KEK_PIN","(32 B, không lưu)"],{h:66});
+  let d=box(s,X[3],26,W,"gray",["AES-256-GCM","bọc MK, AAD SRC.MK.PIN"],{h:66});
+  let e=box(s,X[4],26,W,"pin",["W_PIN","(60 B, lưu trên thẻ)"],{h:66});
+  [[a,b],[b,c],[c,d],[d,e]].forEach(([p,q])=>arrow(s,H(p,q)));
+  let m=box(s,X[3],122,W,"mk",["MK","AES-256, sinh ngẫu nhiên trên thẻ"],{h:66});
+  arrow(s,[[m.cx,m.y],[d.cx,d.y+d.h]]);
+  title(s,10,214,"Đường PUK");
+  let a2=box(s,X[0],224,W,"puk",["PUK","(8–16 số, ví dụ 12 số ngẫu nhiên)"],{h:66});
+  let b2=box(s,X[1],224,W,"gray",["PBKDF2-HMAC-SHA256","salt_puk riêng"],{h:66});
+  let c2=box(s,X[2],224,W,"puk",["KEK_PUK","(32 B, không lưu)"],{h:66});
+  let d2=box(s,X[3],224,W,"gray",["AES-256-GCM","bọc MK, AAD SRC.MK.PUK"],{h:66});
+  let e2=box(s,X[4],224,W,"puk",["W_PUK","(60 B, lưu trên thẻ)"],{h:66});
+  [[a2,b2],[b2,c2],[c2,d2],[d2,e2]].forEach(([p,q])=>arrow(s,H(p,q)));
+  arrow(s,[[m.cx,m.y+m.h],[d2.cx,d2.y]]);
+  title(s,10,318,"Dữ liệu cư dân và bản sao lưu");
+  let k=box(s,X[0],328,W,"dek",["DEK","AES-256, sinh trên thẻ"],{h:84});
+  let k2=box(s,X[1],328,W,"gray",["AES-256-GCM theo khối 192 B","IV = prefix ‖ i, AAD = loại, độ dài, chỉ số"],{h:84});
+  let k3=box(s,X[2],328,W,"db",["Ảnh + thông tin cư dân","(bản mã trên thẻ + bản sao backend)"],{h:84});
+  arrow(s,H(k,k2)); arrow(s,H(k2,k3));
+  let w1=box(s,X[0],436,W,"mk",["MK + DEK"],{h:84});
+  let w2=box(s,X[1],436,W,"gray",["AES-256-GCM","bọc DEK bằng MK, AAD SRC.DEK"],{h:84});
+  let w3=box(s,X[2],436,W,"dek",["W_DEK","(60 B, thẻ + backend)"],{h:84});
+  arrow(s,H(w1,w2)); arrow(s,H(w2,w3));
+  let r1=box(s,X[3],328,W,"gray",["Recovery Public Key","(RSA-2048, nạp vào thẻ lúc cấp)"],{h:84});
+  let r2=box(s,X[3],436,W,"gray",["RSA-OAEP SHA-256","bọc MK"],{h:84});
+  let r3=box(s,X[4],436,W,"ok",["W_recovery","(256 B, thẻ + backend)"],{h:84});
+  arrow(s,V(r1,r2)); arrow(s,H(r2,r3));
+  let t=box(s,X[4],328,W,"rsa",["RSA-2048 xác thực","sinh trên thẻ, không xuất, không vào W_recovery; bọc bằng MK (hàng dưới)"],{h:84});
+  title(s,300,536,"Khóa RSA xác thực — bọc bằng MK, chỉ dùng được sau PIN");
+  let q1=box(s,X[0],544,W,"rsa",["RSA-2048 xác thực","P,Q,DP1,DQ1,PQ (5×128 B)","khóa rõ bị xóa"],{h:84,fs:11.5});
+  let q2=box(s,X[1],544,W,"gray",["AES-256-GCM","bọc bằng MK, AAD SRC.AUTH"],{h:84});
+  let q3=box(s,X[2],544,W,"rsa",["W_AUTH","(668 B, lưu trên thẻ)"],{h:84});
+  let q4=box(s,X[3],544,W,"warn",["Dùng được sau PIN","VERIFY_PIN → MK → giải W_AUTH → khóa vào RAM"],{h:84,fs:11.5});
+  arrow(s,H(q1,q2)); arrow(s,H(q2,q3)); arrow(s,H(q3,q4),"",{dash:"4 3"});
+  arrow(s,[[w1.cx,w1.y+w1.h],[w1.cx,528],[q2.cx,528],[q2.t[0],q2.t[1]]],"MK",{dx:-40,dy:-6});
+  mk(s,"text",{x:10,y:658,"font-size":11.5,fill:"#475569"},"Backend (PostgreSQL) chỉ giữ ciphertext: W_recovery, W_DEK, bản mã dữ liệu, public key RSA; không bao giờ giữ PIN, PUK, MK, DEK hay private key (kể cả W_AUTH).");
+})();
+
+/* ================= 2. Đăng nhập PIN & đổi PIN ================= */
+(function(){ const s=document.getElementById("p2"); setup(s);
+  const x=20,w=290; let y=10, prev=null, list=[];
+  const add=(cls,lines,gap=30)=>{ const b=box(s,x,y,w,cls,lines); if(prev) arrow(s,V(prev,b)); prev=b; y+=b.h+gap; list.push(b); return b; };
+  add("pin",["Người dùng nhập PIN (6–8 số)","VERIFY_PIN (INS 20)"]);
+  add("gray",["Thẻ: PBKDF2-HMAC-SHA256","(salt_pin đã lưu, kdfIter) → KEK_PIN"]);
+  const chk=add("gray",["Verifier V = SHA-256(0x56 ‖ KEK_PIN)","OwnerPIN.check(V) — bộ đếm trên thẻ"]);
+  const bad=box(s,330,chk.y-6,110,"bad",["Sai","63Cx (còn x lần)","hết 3 lần: 6983"],{fs:11.5});
+  arrow(s,[chk.r,[330,chk.cy]],"",{color:"#dc2626"});
+  add("gray",["Giải W_PIN bằng KEK_PIN → MK","rồi W_DEK → DEK và W_AUTH → khóa riêng RSA","(MK, DEK, khóa RSA chỉ nằm trong RAM)"]);
+  const d=add("warn",["Cờ PIN_MUST_CHANGE còn bật?","(PIN mặc định, chưa đổi)"],34);
+  const yes=box(s,x,y,w,"warn",["CÓ: cho ĐỔI PIN, GHI dữ liệu, xác thực thẻ (SIGN_CHALLENGE)","chặn ĐỌC dữ liệu và KÝ giao dịch (6985)"]);
+  arrow(s,V(d,yes),"có",{dx:8});
+  const no=box(s,330,d.y+ d.h+34,110,"ok",["KHÔNG","đọc dữ liệu","ký giao dịch"],{fs:11.5});
+  arrow(s,[d.r,[385,d.cy],[385,no.y]],"không",{dx:-34,dy:-6});
+  y+=yes.h+30;
+  title(s,x,y+4,"Đổi PIN (CHANGE_PIN, INS 21)"); y+=14;
+  let p=null; [["pin",["Nhập PIN mới (đã VERIFY_PIN)"]],["gray",["salt_pin MỚI → PBKDF2 → KEK_PIN mới"]],["gray",["GCM bọc lại MK → W_PIN mới","(một transaction, cập nhật verifier)"]],["ok",["Xóa cờ PIN_MUST_CHANGE","MK, DEK, dữ liệu giữ nguyên"]]].forEach(([cls,l])=>{ const b=box(s,x,y,w,cls,l); if(p) arrow(s,V(p,b)); p=b; y+=b.h+22; });
+  s.setAttribute("viewBox",`0 0 450 ${y}`);
+})();
+
+/* ================= 3. Quên PIN — PUK ================= */
+(function(){ const s=document.getElementById("p3"); setup(s);
+  const x=20,w=290; let y=10, prev=null;
+  const add=(cls,lines,gap=30)=>{ const b=box(s,x,y,w,cls,lines); if(prev) arrow(s,V(prev,b)); prev=b; y+=b.h+gap; return b; };
+  add("puk",["Người dùng nhập PUK","kèm PIN mới (UNBLOCK_PIN, INS 22)"]);
+  add("gray",["Kiểm định dạng PIN mới trước","(không tốn lượt PUK nếu PIN mới sai)"]);
+  const chk=add("gray",["Thẻ: PBKDF2 (salt_puk) → KEK_PUK","V_PUK = SHA-256(0x56 ‖ KEK_PUK)","OwnerPIN(PUK).check — 5 lần thử"]);
+  box(s,330,chk.y,110,"bad",["Sai","63Cx (còn x lần)","hết 5 lần: 6983"],{fs:11.5});
+  arrow(s,[chk.r,[330,chk.cy]],"",{color:"#dc2626"});
+  add("puk",["Giải W_PUK bằng KEK_PUK","→ lấy lại MK"]);
+  add("pin",["PIN mới → PBKDF2 (salt_pin MỚI)","→ KEK_PIN mới"]);
+  add("gray",["GCM bọc MK → W_PIN mới","reset bộ đếm PIN, xóa PIN_MUST_CHANGE"]);
+  add("ok",["Khôi phục thành công","PIN mới có hiệu lực","MK, DEK, dữ liệu giữ nguyên — không mã hóa lại"],24);
+  s.setAttribute("viewBox",`0 0 450 ${y}`);
+})();
+
+/* ================= 4. RSA challenge-response ================= */
+(function(){ const s=document.getElementById("p4"); setup(s);
+  mk(s,"rect",{x:10,y:6,width:430,height:708,rx:12,fill:"#f8fafc",stroke:"#cbd5e1"});
+  mk(s,"rect",{x:490,y:6,width:430,height:708,rx:12,fill:"#ecfeff",stroke:"#a5e4ee"});
+  mk(s,"text",{x:225,y:30,"text-anchor":"middle","font-size":15,"font-weight":700,fill:"#1e3a6e"},"Backend (desktop + PostgreSQL)");
+  mk(s,"text",{x:705,y:30,"text-anchor":"middle","font-size":15,"font-weight":700,fill:"#0e7490"},"Thẻ (applet)");
+  const LX=30,LW=390,RX=510,RW=390;
+  const b1=box(s,LX,50,LW,"gray",["1. Tạo challenge (CardAuthService.issueChallenge)","challenge_id, nonce 32 B (SecureRandom), TTL 45 s","DB chỉ lưu SHA-256(nonce), operation, key_id"]);
+  const b2=box(s,LX,148,LW,"gray",["2. Dựng payload TLV canonical","op=0001 CARD_AUTH, card_id, key_id,","challenge_id, nonce, timestamp"]);
+  arrow(s,V(b1,b2));
+  const p0=box(s,RX,48,RW,"pin",["0. Nhập PIN trước — VERIFY_PIN (INS 20)","PBKDF2 → KEK_PIN → giải W_PIN → MK (sai: 63Cx, dừng, không phát challenge)"],{h:62});
+  const p1=box(s,RX,126,RW,"mk",["MK giải W_DEK → DEK và W_AUTH (AAD SRC.AUTH)","→ khóa riêng RSA vào đối tượng transient (RAM)"],{h:62});
+  arrow(s,V(p0,p1));
+  const c1=box(s,RX,230,RW,"rsa",["3. SIGN_CHALLENGE (INS 40) — cần PIN đã xác thực","thứ tự kiểm: state ACTIVE → phiên PIN (chưa: 6982) → Lc → payload 01 01 02 00 01","(op khác CARD_AUTH → 6A80)"]);
+  arrow(s,V(p1,c1));
+  arrow(s,[[b2.r[0],b2.cy],[RX-20,b2.cy],[RX-20,c1.y-10],[c1.x+40,c1.y-10],[c1.x+40,c1.y]],"payload 5–240 B",{dx:-120,dy:-6});
+  const c2=box(s,RX,330,RW,"rsa",["4. Thẻ ký RSA-2048 RSASSA-PSS","mHash = SHA-256(payload); salt 32 B ngẫu nhiên;","EMSA-PSS (MGF1-SHA256) → RSA thô bằng khóa transient","(khóa riêng không bao giờ rời thẻ; hết phiên PIN thì xóa khỏi RAM)"]);
+  arrow(s,V(c1,c2));
+  const b3=box(s,LX,450,LW,"gray",["5. Nhận chữ ký 256 B","Lưu signature_record (payload, payload_hash, chữ ký)"]);
+  arrow(s,[[c2.l[0],c2.cy+20],[c2.l[0]-30,c2.cy+20],[c2.l[0]-30,b3.y-12],[b3.cx,b3.y-12],[b3.cx,b3.y]],"chữ ký 256 B",{dx:-130,dy:-6});
+  const b4=box(s,LX,540,LW,"gray",["6. Kiểm tra (một transaction, FOR UPDATE)","chưa dùng (REPLAY_DETECTED), chưa hết hạn, thẻ + khóa ACTIVE,","payload khớp challenge, verify RSASSA-PSS bằng public key trong DB"]);
+  arrow(s,V(b3,b4));
+  const ok=box(s,LX,656,LW,"ok",["CARD_AUTHENTICATED","challenge used_at, ghi nhật ký; thẻ giả hoặc replay bị từ chối"],{h:42});
+  arrow(s,V(b4,ok));
+  box(s,RX,450,RW,"warn",["Thứ tự: PIN rồi RSA","SIGN_CHALLENGE chạy cả khi còn PIN_MUST_CHANGE (PIN mặc định).","Giao dịch (thanh toán, nạp tiền, bàn giao, check-in)","dùng SIGN_TRANSACTION (INS 41): cần thêm PIN_MUST_CHANGE = 0,","op ∈ 0003..0007."],{left:true,flat:false});
+  box(s,RX,586,RW,"rsa",["Khóa RSA phụ thuộc PIN (bọc bằng MK)","Dò PIN ngoại tuyến cũng bảo vệ khóa; mất thẻ = thu hồi khóa, khôi phục sinh khóa MỚI"],{h:84});
+})();
+
+/* ================= 5. Recovery workflow ================= */
+(function(){ const s=document.getElementById("p5"); setup(s);
+  const lanes=[["Nhân viên (RECEPTION/MANAGER)","#f8fafc","#1e3a6e"],["Admin (khác người yêu cầu)","#fff7ed","#c2410c"],["Recovery Service + KeyStore","#faf5ff","#7e22ce"],["Thẻ mới (BLANK)","#ecfeff","#0e7490"]];
+  const LW=222,GAP=14; const lx=i=>10+i*(LW+GAP);
+  lanes.forEach((l,i)=>{ mk(s,"rect",{x:lx(i),y:6,width:LW,height:886,rx:12,fill:l[1],stroke:"#cbd5e1"}); mk(s,"text",{x:lx(i)+LW/2,y:30,"text-anchor":"middle","font-size":13.5,"font-weight":700,fill:l[2]},l[0]); });
+  const P=12, BW=LW-2*P;
+  const B=(lane,y,cls,lines,o)=>box(s,lx(lane)+P,y,BW,cls,lines,Object.assign({fs:12},o||{}));
+  const s0=B(0,48,"gray",["0. Khi cấp thẻ","Backend lưu W_recovery, W_DEK, bản mã dữ liệu (OBJ_RAW_READ)"],{h:84});
+  const s1=B(0,148,"pin",["1. Tạo yêu cầu khôi phục","xác minh danh tính (bắt buộc), lý do","RECOVERY_REQUEST"],{h:84});
+  arrow(s,V(s0,s1));
+  const s2=B(1,248,"puk",["2. Duyệt hoặc từ chối","admin ≠ người tạo; hết hạn sau 7 ngày","RECOVERY_APPROVE"],{h:84});
+  arrow(s,[[s1.cx,s1.y+s1.h],[s1.cx,236],[s2.cx,236],[s2.cx,s2.y]],"",{});
+  const s3=B(1,348,"puk",["3. Thực hiện","nhập mật khẩu KeyStore, cắm thẻ mới","RECOVERY_EXECUTE"],{h:84});
+  arrow(s,V(s2,s3));
+  const s4=B(2,448,"mk",["4. openMasterKey","giải W_recovery bằng Recovery Private Key → MK","(chỉ trong RAM)"],{h:84});
+  arrow(s,[[s3.cx,s3.y+s3.h],[s3.cx,440],[s4.cx,440],[s4.cx,s4.y]]);
+  const s5=B(3,548,"rsa",["5. RESTORE_BEGIN","thẻ sinh khóa RSA vận chuyển, trả public key"],{h:72});
+  const s6=B(2,548,"mk",["6. mkT = OAEP(TransportPub, MK)","RSA-OAEP SHA-256 (MK không đi dạng rõ)"],{h:72});
+  arrow(s,[[s5.l[0],s5.cy],[s6.r[0],s6.cy]]);
+  arrow(s,[[s4.cx,s4.y+s4.h],[s6.cx,s6.y]]);
+  const s7=B(3,644,"rsa",["7. PERSONALIZE_RESTORE","giải mkT → MK; giải W_DEK → DEK (sai tag = từ chối)","sinh cặp RSA xác thực MỚI, salt, W_PIN (PIN mặc định), W_PUK, W_recovery mới"],{h:104});
+  arrow(s,[[s6.r[0],s6.cy+10],[lx(3)-7,s6.cy+10],[lx(3)-7,s7.cy],[s7.l[0],s7.cy]],"mkT + W_DEK",{dx:-92,dy:-6});
+  const s8=B(2,744,"gray",["8. Ghi lại bản mã sao lưu","OBJ_RAW_BEGIN/WRITE/COMMIT: thẻ kiểm tag GCM của mọi khối"],{h:84});
+  arrow(s,[[s7.l[0],s7.cy+30],[lx(3)-7,s7.cy+30],[lx(3)-7,s8.cy],[s8.r[0],s8.cy]]);
+  const s9=B(0,744,"ok",["9. Hoàn tất","thu hồi thẻ cũ, đăng ký khóa RSA mới, audit; xóa MK khỏi RAM"],{h:84});
+  arrow(s,[[s8.l[0],s8.cy],[s9.r[0],s9.cy]]);
+  const s10=B(1,744,"warn",["Cư dân đổi PIN","PIN mặc định + cờ PIN_MUST_CHANGE","PUK mới hiển thị một lần"],{h:84});
+  arrow(s,[[s9.r[0],s9.cy+20],[s10.l[0],s10.cy+20]]);
+  mk(s,"text",{x:12,y:884,"font-size":11.5,fill:"#475569"},"Mọi bước ghi audit_log; không bao giờ ghi PIN, PUK, MK, DEK hay mật khẩu KeyStore.");
+})();
+</script>
+</body>
+</html>

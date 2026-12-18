@@ -54,6 +54,13 @@ public class ConfigService {
         KNOWN.put("card.pin_max_len", Spec.ofInt(4, 12));
         KNOWN.put("card.pin_retry_limit", Spec.ofInt(1, 10));
         KNOWN.put("card.puk_retry_limit", Spec.ofInt(1, 10));
+        KNOWN.put("card.kdf_iterations", Spec.ofInt(1000, 65535));        // khớp giới hạn applet (APDU_SPEC PERSONALIZE)
+        KNOWN.put("card.kdf_iterations_min", Spec.ofInt(1000, 65535));
+        KNOWN.put("card.puk_min_len", Spec.ofInt(8, 16));
+        KNOWN.put("card.puk_max_len", Spec.ofInt(8, 16));
+        KNOWN.put("recovery.request_ttl_days", Spec.ofInt(1, 90));
+        KNOWN.put("card.default_pin", new Spec(Type.STRING, null, null, null));          // chuỗi chữ số: không chuẩn hóa thành số
+        KNOWN.put("card.recovery.store_path", new Spec(Type.STRING, null, null, null));
         KNOWN.put("booking.requires_pin", Spec.ofBool());
         KNOWN.put("booking.default_status", Spec.ofEnum("PENDING", "CONFIRMED"));
         KNOWN.put("wallet.max_topup_amount", Spec.ofInt(1, 10_000_000_000L));
@@ -62,6 +69,9 @@ public class ConfigService {
         KNOWN.put("parcel.handover_requires_signature", Spec.ofBool());
         KNOWN.put("report.max_range_days", Spec.ofInt(1, 3660));
     }
+
+    /** Khóa cho phép giá trị rỗng (rỗng = dùng mặc định của hệ thống). */
+    private static final java.util.Set<String> ALLOW_EMPTY = java.util.Set.of("card.recovery.store_path");
 
     /** Giá trị mặc định của các khóa lõi khi bảng chưa có dòng tương ứng. */
     private static final Map<String, String> DEFAULTS = Map.of(
@@ -263,7 +273,8 @@ public class ConfigService {
                 return u;
             }
             default -> {
-                if (value.isEmpty()) throw bad(key, "không được để trống");
+                if (value.isEmpty() && !ALLOW_EMPTY.contains(key)) throw bad(key, "không được để trống");
+                if (key.equals("card.default_pin") && !value.matches("[0-9]{6,8}")) throw bad(key, "PIN mặc định gồm 6–8 chữ số");
                 return value;
             }
         }

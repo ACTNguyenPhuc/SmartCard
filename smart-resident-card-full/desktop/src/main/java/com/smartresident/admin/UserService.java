@@ -34,7 +34,7 @@ public class UserService {
     private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[^@\\s]+");
     private static final Pattern PHONE = Pattern.compile("[0-9+()\\-\\s.]{8,20}");
 
-    private static final String ROLE_ORDER = "array_position(ARRAY['ADMIN','MANAGER','RECEPTION','SECURITY','FINANCE','FACILITY'], r.role_code::text)";
+    private static final String ROLE_ORDER = "array_position(ARRAY['ADMIN','MANAGER','RECEPTION','SECURITY','FINANCE','FACILITY','RESIDENT'], r.role_code::text)";
     private static final String SELECT_USER =
             "SELECT u.user_id, u.username, u.full_name, u.email, u.phone, u.status, pr.role_code, pr.role_name, "
                     + "u.failed_login_count, u.locked_at, u.last_login_at, u.created_at FROM app_user u "
@@ -157,6 +157,7 @@ public class UserService {
             String em = optionalEmail(email);
             String ph = optionalPhone(phone);
             if (role == null) throw new AppException(ErrorCode.VALIDATION_ERROR, "Vui lòng chọn vai trò.");
+            rejectResidentRole(role);
             String hash = PasswordHasher.hash(password);   // kiểm chính sách mật khẩu + băm
             return Db.tx(c -> {
                 UUID id;
@@ -217,8 +218,12 @@ public class UserService {
     public UserRecord assignRole(UUID userId, Role role) {
         Session s = Guard.require(Permission.USER_MANAGE);
         if (role == null) throw new AppException(ErrorCode.VALIDATION_ERROR, "Vui lòng chọn vai trò.");
+        rejectResidentRole(role);
         return Db.tx(c -> {
             UserRecord old = load(c, userId, true);
+            if (isResidentAccount(c, userId)) {
+                throw new AppException(ErrorCode.INVALID_STATE, "Tài khoản cư dân (liên kết hồ sơ cư dân) không đổi vai trò ở đây.");
+            }
             List<String> current = currentRoles(c, userId);
             if (current.size() == 1 && current.get(0).equals(role.name())) return old;   // không đổi
             if (isActiveAdmin(old, current) && role != Role.ADMIN) ensureOtherActiveAdmin(c, userId);
@@ -293,13 +298,18 @@ public class UserService {
             String hash = PasswordHasher.hash(newPassword);
             Db.txVoid(c -> {
                 UserRecord old = load(c, userId, true);
+                boolean resident = isResidentAccount(c, userId);
+                // Admin biết mật khẩu vừa đặt: tài khoản cư dân bắt buộc đổi lại ở lần đăng nhập sau
                 try (PreparedStatement ps = c.prepareStatement(
-                        "UPDATE app_user SET password_hash = ?, failed_login_count = 0 WHERE user_id = ?")) {
+                        "UPDATE app_user SET password_hash = ?, failed_login_count = 0, "
+                                + "must_change_password = (must_change_password OR resident_id IS NOT NULL) WHERE user_id = ?")) {
                     ps.setString(1, hash);
                     ps.setObject(2, userId);
                     ps.executeUpdate();
                 }
-                Audit.logCritical(c, "USER_PASSWORD_RESET", "USER", old.username(), Audit.SUCCESS, new LinkedHashMap<>());
+                Map<String, Object> rd = new LinkedHashMap<>();
+                if (resident) rd.put("mustChange", true);
+                Audit.logCritical(c, "USER_PASSWORD_RESET", "USER", old.username(), Audit.SUCCESS, rd);
             });
         } finally {
             if (newPassword != null) Arrays.fill(newPassword, '\0');
@@ -307,6 +317,21 @@ public class UserService {
     }
 
     // ---- nội bộ ------------------------------------------------------------------------------
+
+    /** Vai trò RESIDENT chỉ được cấp cùng liên kết cư dân (ResidentAccountService), không qua màn quản lý nhân viên. */
+    private static void rejectResidentRole(Role role) {
+        if (role == Role.RESIDENT) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR,
+                    "Vai trò Cư dân chỉ được cấp tự động khi cấp thẻ (tài khoản gắn với hồ sơ cư dân).");
+        }
+    }
+
+    private static boolean isResidentAccount(Connection c, UUID userId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT resident_id IS NOT NULL FROM app_user WHERE user_id = ?")) {
+            ps.setObject(1, userId);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() && rs.getBoolean(1); }
+        }
+    }
 
     private static UserRecord load(Connection c, UUID id, boolean lock) throws SQLException {
         if (id == null) throw new AppException(ErrorCode.NOT_FOUND, "Không tìm thấy người dùng.");

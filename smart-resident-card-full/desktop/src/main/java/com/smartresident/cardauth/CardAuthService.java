@@ -35,7 +35,7 @@ import java.util.UUID;
  *       (app_setting {@code card.challenge_ttl_seconds}, mặc định 45), gắn card_id + operation + key_id.</li>
  *   <li>Verify (trong MỘT transaction, challenge bị khóa dòng): replay -> REPLAY_DETECTED; hết hạn -> CHALLENGE_EXPIRED;
  *       thẻ BLOCKED/REVOKED -> CARD_BLOCKED/CARD_REVOKED; key không ACTIVE -> từ chối; payload không khớp
- *       operation/card/key/challenge/nonce hoặc chữ ký ECDSA sai -> SIGNATURE_INVALID. Chữ ký sai/thẻ-khóa "đốt" challenge.</li>
+ *       operation/card/key/challenge/nonce hoặc chữ ký RSA sai -> SIGNATURE_INVALID. Chữ ký sai/thẻ-khóa "đốt" challenge.</li>
  *   <li>Mọi kết quả (VERIFIED/REJECTED) ghi signature_record (payload + payload_hash) và audit; từ chối được COMMIT
  *       trước khi ném AppException.</li>
  * </ul>
@@ -56,7 +56,11 @@ public class CardAuthService {
      * @param expectedKeyId nếu khác null: key ACTIVE trong DB phải đúng key này (thẻ đang cắm khớp DB), ngược lại CARD_MISMATCH
      */
     public Challenge issueChallenge(UUID cardId, Operation op, UUID expectedKeyId) {
-        Guard.require(Permission.CARD_VERIFY);
+        Session who = Guard.requireAny(Permission.CARD_VERIFY, Permission.CARD_SELF);
+        if (!who.has(Permission.CARD_VERIFY) && op != Operation.CARD_AUTH) {
+            // cư dân tự xác thực thẻ của mình (CARD_SELF) chỉ được phát challenge xác thực thẻ, không phải giao dịch
+            throw new AppException(ErrorCode.PERMISSION_DENIED, "Bạn chỉ được xác thực thẻ (CARD_AUTH), không phải giao dịch.");
+        }
         if (cardId == null || op == null) throw new AppException(ErrorCode.VALIDATION_ERROR, "Thiếu thẻ hoặc loại thao tác.");
         Out<Challenge> out = Db.tx(c -> issue(c, cardId, op, expectedKeyId, true));
         return out.get();
@@ -64,7 +68,7 @@ public class CardAuthService {
 
     /** Kiểm tra thẻ dùng được (ACTIVE + có key ACTIVE khớp) mà không phát hành challenge; từ chối thì audit rồi ném. */
     public void ensureCardUsable(UUID cardId, UUID expectedKeyId) {
-        Guard.require(Permission.CARD_VERIFY);
+        Guard.requireAny(Permission.CARD_VERIFY, Permission.CARD_SELF);
         if (cardId == null) throw new AppException(ErrorCode.VALIDATION_ERROR, "Thiếu thẻ.");
         Db.tx(c -> issue(c, cardId, Operation.CARD_AUTH, expectedKeyId, false)).get();
     }
@@ -147,7 +151,7 @@ public class CardAuthService {
 
     /** Hủy challenge chưa dùng (reader mất kết nối / người dùng hủy). Không ném nếu đã dùng. */
     public void cancelChallenge(UUID challengeId) {
-        Guard.require(Permission.CARD_VERIFY);
+        Guard.requireAny(Permission.CARD_VERIFY, Permission.CARD_SELF);
         if (challengeId == null) return;
         Db.txVoid(c -> {
             try (PreparedStatement ps = c.prepareStatement(
@@ -162,7 +166,7 @@ public class CardAuthService {
 
     /** Xác thực challenge–response (FR-12). Thành công = CARD_AUTHENTICATED (hoặc CARD_PRESENCE_CHECK nếu operation là CARD_PRESENCE). */
     public CardAuthResult verifyChallenge(UUID challengeId, byte[] payload, byte[] signature) {
-        Guard.require(Permission.CARD_VERIFY);
+        Guard.requireAny(Permission.CARD_VERIFY, Permission.CARD_SELF);
         if (challengeId == null || payload == null || signature == null) {
             throw new AppException(ErrorCode.VALIDATION_ERROR, "Thiếu challenge, payload hoặc chữ ký.");
         }

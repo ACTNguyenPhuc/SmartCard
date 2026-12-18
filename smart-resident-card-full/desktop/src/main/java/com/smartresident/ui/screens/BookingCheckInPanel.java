@@ -1,12 +1,12 @@
 package com.smartresident.ui.screens;
 
-import com.smartresident.cardauth.CardAuthFlow;
-import com.smartresident.cardauth.CardAuthResult;
-import com.smartresident.crypto.Operation;
 import com.smartresident.error.AppException;
+import com.smartresident.error.ErrorCode;
 import com.smartresident.facility.model.BookingFilter;
 import com.smartresident.facility.model.BookingRow;
 import com.smartresident.facility.model.CheckInDeniedException;
+import com.smartresident.facility.model.CheckInProof;
+import com.smartresident.facility.model.FeeQuote;
 import com.smartresident.facility.model.FacilityRow;
 import com.smartresident.facility.model.UsageRow;
 import com.smartresident.facility.service.BookingService;
@@ -22,6 +22,8 @@ import com.smartresident.ui.components.StateView;
 import com.smartresident.ui.components.Toaster;
 import com.smartresident.ui.theme.Theme;
 import com.smartresident.ui.util.Async;
+import com.smartresident.ui.util.Html;
+import com.smartresident.wallet.model.Money;
 
 import javax.swing.*;
 import java.awt.*;
@@ -33,7 +35,9 @@ import java.util.UUID;
 
 /**
  * Tab "Check-in / Check-out" (FR-16, quyền FACILITY_CHECKIN): chọn tiện ích (+ booking nếu có), reader + thẻ ảo, nhập PIN
- * (Dialogs.pin) -> xác thực thẻ (CardAuthFlow, Operation.FACILITY_CHECKIN) -> UsageService.checkIn. Từ chối (ngoài giờ,
+ * (Dialogs.pin) -> xác thực thẻ (UsageService.authorizeCheckIn: PIN rồi RSA; tiện ích có phí ký giao dịch mang số tiền) ->
+ * UsageService.checkIn (có phí: trừ ví cùng transaction). Phí + số dư ví hiện trước khi nhập PIN (quoteCheckIn); không đủ số dư
+ * thì khóa nút Check-in (không có override cho tiền). Từ chối (ngoài giờ,
  * không booking...) hiện danh sách vi phạm; nếu {@link CheckInDeniedException#overridable()} và người dùng có FACILITY_OVERRIDE
  * thì có nút Override (lý do bắt buộc, audit do service ghi). Bên phải: danh sách "Đang sử dụng" với nút Check-out.
  */
@@ -50,8 +54,13 @@ final class BookingCheckInPanel extends JPanel {
 
     private final BookingFacilityCombo facility = new BookingFacilityCombo(null, false);
     private final JComboBox<Object> bookingCombo = new JComboBox<>();
+    /** true khi đang nạp lại danh sách booking bằng code: không coi là người dùng đổi lựa chọn (tránh xóa kết quả/trạng thái xác thực vừa có). */
+    private boolean fillingBookings;
     private final PaymentReaderPanel reader = new PaymentReaderPanel();
     private final JLabel authLabel = Theme.label("Chưa thực hiện", Theme.FONT_LABEL, Theme.TEXT);
+    private final JLabel feeLabel = PaymentUi.hint(" ", 340);
+    private FeeQuote quote;
+    private int quoteSeq;
     private final JButton checkIn = Buttons.primary("Check-in bằng thẻ", "id-card");
     private final JButton override = Buttons.danger("Override (cần quyền FACILITY_OVERRIDE)", "lock-open");
     private final JPanel resultHolder = new JPanel(new BorderLayout());
@@ -65,7 +74,7 @@ final class BookingCheckInPanel extends JPanel {
     private boolean busy;
 
     /** Từ chối có thể override đang chờ: tiện ích, booking, bằng chứng xác thực (còn hạn ngắn). */
-    private record Pending(UUID facilityId, UUID bookingId, String facilityName, String bookingLabel, CardAuthResult auth) {}
+    private record Pending(UUID facilityId, UUID bookingId, String facilityName, String bookingLabel, CheckInProof proof) {}
     private Pending pending;
 
     BookingCheckInPanel(Runnable onUsageChanged) {
@@ -90,6 +99,9 @@ final class BookingCheckInPanel extends JPanel {
             }
         });
         form.add(bookingCombo);
+        form.add(PaymentUi.fieldLabel("Phí & số dư ví"));
+        feeLabel.setAlignmentX(LEFT_ALIGNMENT);
+        form.add(feeLabel);
         form.add(PaymentUi.fieldLabel("Đầu đọc & thẻ"));
         reader.setAlignmentX(LEFT_ALIGNMENT);
         form.add(reader);
@@ -147,7 +159,7 @@ final class BookingCheckInPanel extends JPanel {
         checkIn.addActionListener(e -> startCheckIn(null));
         override.addActionListener(e -> startOverride());
         facility.addActionListener(e -> { if (!facility.isUpdating()) { clearResult(); loadBookings(null); } });
-        bookingCombo.addActionListener(e -> clearResult());
+        bookingCombo.addActionListener(e -> { if (fillingBookings) return; clearResult(); refreshQuote(); });
         reader.onChange(() -> { /* chỉ để cập nhật chip; nút luôn bật, lỗi thẻ do service báo */ });
     }
 
@@ -181,6 +193,36 @@ final class BookingCheckInPanel extends JPanel {
         authLabel.setText("Chưa thực hiện");
     }
 
+    // ------------------------------------------------------------------ phí & số dư (trước khi nhập PIN)
+
+    /** Báo phí + số dư ví của tiện ích/booking đang chọn; không đủ số dư thì khóa nút Check-in và giải thích. */
+    private void refreshQuote() {
+        UUID fid = facility.selectedId();
+        UUID bid = selectedBookingId();
+        final int my = ++quoteSeq;
+        if (fid == null) { applyQuote(null, null); return; }
+        Async.run(() -> usage.quoteCheckIn(fid, bid, null), (FeeQuote q) -> { if (my == quoteSeq) applyQuote(q, null); },
+                err -> { if (my == quoteSeq) applyQuote(null, err.getMessage()); });
+    }
+
+    private void applyQuote(FeeQuote q, String error) {
+        quote = q;
+        boolean blocked = q != null && !q.sufficient();
+        if (q == null) {
+            feeLabel.setText(Html.wrap(error == null ? "Chọn tiện ích để xem phí." : error, 340));
+            feeLabel.setForeground(error == null ? Theme.TEXT_SECONDARY : Theme.DANGER);
+        } else if (q.free()) {
+            feeLabel.setText(Html.wrap("Miễn phí (không trừ ví).", 340));
+            feeLabel.setForeground(Theme.TEXT_SECONDARY);
+        } else {
+            String text = q.summary() + (blocked ? ". " + q.blockMessage() + " Check-in bị chặn." : "")
+                    + (q.bookingId() == null && "PER_HOUR".equals(q.feeUnit()) ? " (không có booking: tính tối thiểu 1 giờ)" : "");
+            feeLabel.setText(Html.wrap(text, 340));
+            feeLabel.setForeground(blocked ? Theme.DANGER : Theme.TEXT);
+        }
+        if (!busy) checkIn.setEnabled(!blocked);
+    }
+
     // ------------------------------------------------------------------ booking của tiện ích hôm nay
 
     private void loadBookings(UUID selectId) {
@@ -197,10 +239,16 @@ final class BookingCheckInPanel extends JPanel {
 
     private void fillBookings(List<BookingRow> rows, UUID selectId) {
         bookingRows = rows;
-        bookingCombo.removeAllItems();
-        bookingCombo.addItem(WALK_IN);
-        for (BookingRow r : rows) bookingCombo.addItem(r);
-        if (selectId != null) for (BookingRow r : rows) if (r.bookingId().equals(selectId)) bookingCombo.setSelectedItem(r);
+        fillingBookings = true;
+        try {
+            bookingCombo.removeAllItems();
+            bookingCombo.addItem(WALK_IN);
+            for (BookingRow r : rows) bookingCombo.addItem(r);
+            if (selectId != null) for (BookingRow r : rows) if (r.bookingId().equals(selectId)) bookingCombo.setSelectedItem(r);
+        } finally {
+            fillingBookings = false;
+        }
+        refreshQuote();
     }
 
     UUID selectedBookingId() {
@@ -234,35 +282,39 @@ final class BookingCheckInPanel extends JPanel {
         runCheckIn(p, reason);
     }
 
-    /** Luồng thật: PIN (trừ khi còn bằng chứng xác thực hợp lệ) -> authenticate -> checkIn. */
+    /** Luồng thật: PIN (trừ khi còn bằng chứng hợp lệ) -> authorizeCheckIn (có phí: ký số tiền) -> checkIn (trừ ví nếu có phí). */
     private void runCheckIn(Pending p, String overrideReason) {
         if (busy) return;
-        CardAuthResult reuse = p.auth() != null && p.auth().isValidNow() ? p.auth() : null;
+        CheckInProof reuse = p.proof() != null && p.proof().isValidNow() ? p.proof() : null;
         char[] pin = null;
         if (reuse == null) {
-            pin = Dialogs.pin(this, "Xác thực check-in", p.facilityName() + " • " + p.bookingLabel(), -1);
+            FeeQuote q = quote;
+            String ctx = p.facilityName() + " • " + p.bookingLabel() + (q != null && !q.free() ? " • " + q.summary() : "");
+            pin = Dialogs.pin(this, "Xác thực check-in", ctx, -1);
             if (pin == null) return;
         }
         setBusy(true);
         clearResultKeepAuth();
         final char[] fpin = pin;
-        record Out(CardAuthResult auth, UsageRow row, CheckInDeniedException denied) {}
+        record Out(CheckInProof proof, UsageRow row, CheckInDeniedException denied) {}
         Async.run(() -> {
-            CardAuthResult auth = reuse != null ? reuse : new CardAuthFlow().authenticate(Operation.FACILITY_CHECKIN, fpin);
+            CheckInProof proof = reuse != null ? reuse : usage.authorizeCheckIn(p.facilityId(), p.bookingId(), fpin);
             try {
-                return new Out(auth, usage.checkIn(auth, p.bookingId(), p.facilityId(), overrideReason), null);
+                return new Out(proof, usage.checkIn(proof, p.bookingId(), p.facilityId(), overrideReason), null);
             } catch (CheckInDeniedException e) {
-                return new Out(auth, null, e);
+                return new Out(proof, null, e);
             }
         }, (Out out) -> {
             setBusy(false);
-            authLabel.setText("CARD_AUTHENTICATED • hết hạn " + java.time.LocalTime.ofInstant(out.auth().validUntil(), ZoneId.systemDefault()).withNano(0));
+            java.time.LocalTime until = java.time.LocalTime.ofInstant(out.proof().validUntil(), ZoneId.systemDefault()).withNano(0);
+            authLabel.setText((out.proof().signed() != null ? "Đã ký giao dịch phí • hết hạn " : "CARD_AUTHENTICATED • hết hạn ") + until);
             if (out.row() != null) onSuccess(out.row());
-            else onDenied(new Pending(p.facilityId(), p.bookingId(), p.facilityName(), p.bookingLabel(), out.auth()), out.denied());
+            else onDenied(new Pending(p.facilityId(), p.bookingId(), p.facilityName(), p.bookingLabel(), out.proof()), out.denied());
         }, (AppException err) -> {
             setBusy(false);
             authLabel.setText("Thất bại (" + err.code() + ")");
             showBanner(Theme.Tone.DANGER, err.getMessage() + " (Mã tham chiếu: " + err.correlationId() + ")");
+            if (err.code() == ErrorCode.INSUFFICIENT_BALANCE) refreshQuote();
             Dialogs.error(this, err);
         });
     }
@@ -277,7 +329,8 @@ final class BookingCheckInPanel extends JPanel {
         pending = null;
         String msg = "Check-in thành công: " + u.residentName() + " (" + u.residentCode() + ") • " + u.facilityName()
                 + " • vào lúc " + PaymentUi.hm(u.checkIn()) + (u.bookingCode() == null ? " • walk-in" : " • " + u.bookingCode())
-                + (u.override() ? " • OVERRIDE: " + u.overrideReason() : "");
+                + (u.override() ? " • OVERRIDE: " + u.overrideReason() : "")
+                + (u.charged() ? " • Đã trừ phí " + Money.format(u.feeCharged()) + " (" + u.walletTxCode() + ")" : "");
         showBanner(Theme.Tone.SUCCESS, msg);
         Toaster.success(this, "Đã check-in " + u.residentName() + " tại " + u.facilityName());
         loadBookings(null);
@@ -308,7 +361,7 @@ final class BookingCheckInPanel extends JPanel {
 
     private void setBusy(boolean b) {
         busy = b;
-        checkIn.setEnabled(!b);
+        checkIn.setEnabled(!b && (quote == null || quote.sufficient()));
         override.setEnabled(!b);
         if (b) Buttons.busy(checkIn, true, "Đang xác thực…"); else Buttons.busy(checkIn, false, null);
     }
@@ -353,8 +406,8 @@ final class BookingCheckInPanel extends JPanel {
     void testCheckIn(UUID facilityId, UUID bookingId, char[] pin, String overrideReason, java.util.function.Consumer<String> done) {
         record Out(UsageRow row, CheckInDeniedException denied) {}
         Async.run(() -> {
-            CardAuthResult auth = new CardAuthFlow().authenticate(Operation.FACILITY_CHECKIN, pin);
-            try { return new Out(usage.checkIn(auth, bookingId, facilityId, overrideReason), null); }
+            CheckInProof proof = usage.authorizeCheckIn(facilityId, bookingId, pin);
+            try { return new Out(usage.checkIn(proof, bookingId, facilityId, overrideReason), null); }
             catch (CheckInDeniedException e) { return new Out(null, e); }
         }, out -> done.accept(out.row() != null ? "OK " + out.row().residentName() + (out.row().override() ? " OVERRIDE" : "")
                 : "DENIED overridable=" + out.denied().overridable() + " " + out.denied().violations()),

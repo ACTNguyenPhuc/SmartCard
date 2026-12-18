@@ -135,7 +135,7 @@ public class LoginFrame extends JFrame {
         p.add(left(Theme.label("<html>Ra vào, thanh toán, đặt tiện ích và nhận bưu phẩm<br>— xác thực bằng thẻ thông minh.</html>",
                 Theme.font(14, Font.PLAIN), new Color(255, 255, 255, 205))));
         p.add(Box.createVerticalStrut(32));
-        p.add(feature("shield-halved", "Xác thực thẻ an toàn", "Chữ ký ECDSA P-256, PIN/PUK lưu trong thẻ"));
+        p.add(feature("shield-halved", "Xác thực thẻ an toàn", "Chữ ký RSA-2048, dữ liệu mã hóa AES, PIN/PUK lưu trong thẻ"));
         p.add(Box.createVerticalStrut(16));
         p.add(feature("wallet", "Ví cư dân", "Nạp tiền, thanh toán phí, sổ cái bất biến"));
         p.add(Box.createVerticalStrut(16));
@@ -318,6 +318,15 @@ public class LoginFrame extends JFrame {
         }, session -> {
             stopPolling();
             dispose();
+            if (session != null && session.mustChangePassword()) {
+                // Mật khẩu tạm (RESIDENT mới cấp / bị đặt lại): bắt buộc đổi trước khi vào ứng dụng, không bỏ qua được.
+                ChangePasswordDialog dlg = new ChangePasswordDialog(null, () -> Async.runVoid(Backend::logout, null, e -> { }));
+                if (!dlg.showAndWait()) {
+                    if (!dlg.isLoggedOut()) Async.runVoid(Backend::logout, null, e -> { });
+                    new LoginFrame(handler, onSuccess).setVisible(true);   // quay lại màn đăng nhập
+                    return;
+                }
+            }
             onSuccess.accept(session);
         }, (AppException e) -> {
             Buttons.busy(loginBtn, false, null);

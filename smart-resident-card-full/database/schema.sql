@@ -13,6 +13,10 @@
 --   BK-0412, TX-20931, W-000101, BP-0211, SR-0301, TI-01) có UNIQUE riêng.
 -- * Tiền = NUMERIC(18,2); thời gian = timestamptz; FK ON DELETE RESTRICT.
 -- * Không lưu PIN/PUK/private key/password rõ/nonce rõ.
+-- * v2 (Smart Resident Card): role RESIDENT, app_user.resident_id/must_change_password,
+--   resident_card.pin_changed_at, bảng recovery_key / card_key_escrow / card_data_backup /
+--   recovery_request (mục 3c). Các cột mới có thêm ALTER ... ADD COLUMN IF NOT EXISTS để
+--   nâng cấp DB cũ; backend chỉ lưu BẢN MÃ và public key (docs/KEY_MANAGEMENT.md mục 4).
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -33,6 +37,7 @@ CREATE SEQUENCE IF NOT EXISTS tx_code_seq         START 1;
 CREATE SEQUENCE IF NOT EXISTS booking_code_seq    START 1;
 CREATE SEQUENCE IF NOT EXISTS parcel_code_seq     START 1;
 CREATE SEQUENCE IF NOT EXISTS request_code_seq    START 1;
+CREATE SEQUENCE IF NOT EXISTS recovery_code_seq   START 1;
 
 CREATE OR REPLACE FUNCTION next_resident_code() RETURNS text LANGUAGE sql AS
 $$ SELECT src_code('CD-',  nextval('resident_code_seq'),  4) $$;
@@ -48,6 +53,8 @@ CREATE OR REPLACE FUNCTION next_parcel_code()   RETURNS text LANGUAGE sql AS
 $$ SELECT src_code('BP-',  nextval('parcel_code_seq'),    4) $$;
 CREATE OR REPLACE FUNCTION next_request_code()  RETURNS text LANGUAGE sql AS
 $$ SELECT src_code('SR-',  nextval('request_code_seq'),   4) $$;
+CREATE OR REPLACE FUNCTION next_recovery_code() RETURNS text LANGUAGE sql AS
+$$ SELECT src_code('RR-',  nextval('recovery_code_seq'),  4) $$;
 
 -- Tự cập nhật updated_at
 CREATE OR REPLACE FUNCTION src_set_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -93,6 +100,8 @@ CREATE TABLE IF NOT EXISTS app_user (
     failed_login_count INTEGER      NOT NULL DEFAULT 0,
     locked_at          TIMESTAMPTZ,
     last_login_at      TIMESTAMPTZ,
+    resident_id        UUID,                              -- tài khoản RESIDENT liên kết hồ sơ cư dân (FK thêm sau bảng resident)
+    must_change_password BOOLEAN    NOT NULL DEFAULT false,-- true: đang dùng mật khẩu tạm, bắt buộc đổi ở lần đăng nhập đầu
     created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT uq_app_user_username UNIQUE (username),
@@ -111,7 +120,7 @@ CREATE TABLE IF NOT EXISTS app_role (
     updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT uq_app_role_code UNIQUE (role_code),
     CONSTRAINT ck_app_role_code CHECK (role_code IN
-        ('ADMIN','MANAGER','RECEPTION','SECURITY','FINANCE','FACILITY'))
+        ('ADMIN','MANAGER','RECEPTION','SECURITY','FINANCE','FACILITY','RESIDENT'))
 );
 
 CREATE TABLE IF NOT EXISTS permission (
@@ -246,6 +255,28 @@ CREATE INDEX IF NOT EXISTS ix_resident_apartment  ON resident (apartment_id);
 CREATE INDEX IF NOT EXISTS ix_resident_status     ON resident (status);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_resident_id_number ON resident (id_number) WHERE id_number IS NOT NULL;
 
+-- Liên kết tài khoản RESIDENT <-> cư dân (app_user tạo trước resident nên FK/UNIQUE thêm ở đây).
+-- Các lệnh ALTER ... IF NOT EXISTS giúp nâng cấp DB cũ (tạo trước v2) mà không cần reset.
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS resident_id UUID;
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT false;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_app_user_resident') THEN
+        ALTER TABLE app_user ADD CONSTRAINT fk_app_user_resident
+            FOREIGN KEY (resident_id) REFERENCES resident (resident_id) ON DELETE RESTRICT;
+    END IF;
+    -- DB cũ: mở rộng CHECK vai trò để có RESIDENT
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_app_role_code'
+                  AND pg_get_constraintdef(oid) NOT LIKE '%RESIDENT%') THEN
+        ALTER TABLE app_role DROP CONSTRAINT ck_app_role_code;
+        ALTER TABLE app_role ADD CONSTRAINT ck_app_role_code CHECK (role_code IN
+            ('ADMIN','MANAGER','RECEPTION','SECURITY','FINANCE','FACILITY','RESIDENT'));
+    END IF;
+END
+$$;
+-- Mỗi cư dân tối đa một tài khoản RESIDENT
+CREATE UNIQUE INDEX IF NOT EXISTS uq_app_user_resident ON app_user (resident_id) WHERE resident_id IS NOT NULL;
+
 -- ---------------------------------------------------------------------
 -- 3. CARD: resident_card, card_key, card_challenge, signature_record, card_status_history
 -- ---------------------------------------------------------------------
@@ -265,6 +296,7 @@ CREATE TABLE IF NOT EXISTS resident_card (
     revoked_at     TIMESTAMPTZ,
     expires_at     TIMESTAMPTZ,
     issued_by      UUID         REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    pin_changed_at TIMESTAMPTZ,                                    -- NULL = cư dân chưa đổi PIN mặc định (PIN_MUST_CHANGE)
     created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT uq_resident_card_number UNIQUE (card_number),
@@ -284,7 +316,7 @@ CREATE TABLE IF NOT EXISTS card_key (
     card_id     UUID         NOT NULL REFERENCES resident_card (card_id) ON DELETE RESTRICT,
     key_label   VARCHAR(10)  NOT NULL,                             -- nhãn hiển thị 'K-03'; NULL khi INSERT -> trigger tự gán theo thứ tự khóa của thẻ
     public_key  BYTEA        NOT NULL,                             -- X.509 SubjectPublicKeyInfo DER
-    algorithm   VARCHAR(30)  NOT NULL DEFAULT 'RSA2048-SHA256',
+    algorithm   VARCHAR(30)  NOT NULL DEFAULT 'RSA2048-PSS-SHA256',
     key_size    INTEGER      NOT NULL DEFAULT 2048,
     fingerprint VARCHAR(64)  NOT NULL,                             -- hex thường SHA-256 của modulus(256 B)||exponent(3 B)
     status      VARCHAR(12)  NOT NULL DEFAULT 'GENERATED',
@@ -302,6 +334,10 @@ CREATE TABLE IF NOT EXISTS card_key (
 CREATE INDEX IF NOT EXISTS ix_card_key_card_status ON card_key (card_id, status);
 -- Tối đa 1 key ACTIVE cho mỗi thẻ
 CREATE UNIQUE INDEX IF NOT EXISTS uq_card_key_one_active ON card_key (card_id) WHERE status = 'ACTIVE';
+ALTER TABLE resident_card ADD COLUMN IF NOT EXISTS pin_changed_at TIMESTAMPTZ;   -- nâng cấp DB cũ
+-- DB tạo từ bản EC cũ có DEFAULT key_size = 256: sửa mặc định và nhãn kích thước của khóa RSA (RSA-2048 = 2048 bit)
+ALTER TABLE card_key ALTER COLUMN key_size SET DEFAULT 2048;
+UPDATE card_key SET key_size = 2048 WHERE algorithm LIKE 'RSA%' AND key_size <> 2048;
 
 CREATE TABLE IF NOT EXISTS card_challenge (
     challenge_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -378,6 +414,116 @@ CREATE TABLE IF NOT EXISTS resident_photo (
     CONSTRAINT ck_resident_photo_card CHECK (length(card_data) BETWEEN 1 AND 3072),
     CONSTRAINT ck_resident_photo_dim  CHECK (width_px > 0 AND height_px > 0)
 );
+
+-- ---------------------------------------------------------------------
+-- 3c. RECOVERY (v2): khóa Recovery, ký quỹ khóa theo thẻ, sao lưu bản mã, yêu cầu khôi phục
+--     docs/KEY_MANAGEMENT.md mục 4-6. Backend KHÔNG lưu PIN/PUK/MK/DEK/private key xác thực;
+--     chỉ lưu bản MÃ (w_recovery, w_dek, raw) và public key.
+-- ---------------------------------------------------------------------
+
+-- Khóa Recovery (RSA-2048). Private key nằm ở kho khóa PKCS12 riêng (giả lập HSM), KHÔNG ở DB.
+CREATE TABLE IF NOT EXISTS recovery_key (
+    recovery_key_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    alias           VARCHAR(80)  NOT NULL,                    -- alias của entry trong kho khóa PKCS12
+    public_key      BYTEA        NOT NULL,                    -- X.509 SubjectPublicKeyInfo DER (RSA-2048)
+    fingerprint     VARCHAR(64)  NOT NULL,                    -- hex thường SHA-256(modulus 256 B || exponent 3 B)
+    algorithm       VARCHAR(30)  NOT NULL DEFAULT 'RSA2048-OAEP-SHA256',
+    status          VARCHAR(10)  NOT NULL DEFAULT 'ACTIVE',
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    retired_at      TIMESTAMPTZ,
+    revoked_at      TIMESTAMPTZ,
+    revoke_reason   TEXT,
+    created_by      UUID         REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    updated_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT uq_recovery_key_alias       UNIQUE (alias),
+    CONSTRAINT uq_recovery_key_fingerprint UNIQUE (fingerprint),
+    CONSTRAINT ck_recovery_key_status      CHECK (status IN ('ACTIVE','RETIRED','REVOKED')),
+    CONSTRAINT ck_recovery_key_alias       CHECK (length(btrim(alias)) > 0)
+);
+-- Tại một thời điểm chỉ có tối đa 1 khóa Recovery ACTIVE (dùng cho thẻ cấp mới)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_recovery_key_one_active ON recovery_key ((true)) WHERE status = 'ACTIVE';
+
+-- Ký quỹ khóa của từng thẻ: W_recovery = OAEP(RecoveryPub, MK) và W_DEK = GCM(MK, DEK), cả hai chỉ là bản mã
+CREATE TABLE IF NOT EXISTS card_key_escrow (
+    escrow_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    card_id         UUID         NOT NULL REFERENCES resident_card (card_id) ON DELETE RESTRICT,
+    recovery_key_id UUID         NOT NULL REFERENCES recovery_key (recovery_key_id) ON DELETE RESTRICT,
+    w_recovery      BYTEA        NOT NULL,                    -- 256 B
+    w_dek           BYTEA        NOT NULL,                    -- 60 B (iv 12 + ct 32 + tag 16)
+    status          VARCHAR(10)  NOT NULL DEFAULT 'ACTIVE',
+    created_by      UUID         REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    consumed_at     TIMESTAMPTZ,                              -- khi đã dùng để khôi phục sang thẻ mới
+    updated_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT ck_escrow_status CHECK (status IN ('ACTIVE','SUPERSEDED','CONSUMED')),
+    CONSTRAINT ck_escrow_wrec   CHECK (length(w_recovery) = 256),
+    CONSTRAINT ck_escrow_wdek   CHECK (length(w_dek) = 60)
+);
+-- Mỗi thẻ tối đa 1 bản ký quỹ ACTIVE (bản cũ -> SUPERSEDED)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_escrow_one_active ON card_key_escrow (card_id) WHERE status = 'ACTIVE';
+CREATE INDEX IF NOT EXISTS ix_escrow_card         ON card_key_escrow (card_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_escrow_key_status   ON card_key_escrow (recovery_key_id, status);
+
+-- Bản sao BẢN MÃ nguyên văn của dữ liệu trên thẻ (OBJ_RAW_READ) để ghi lại lên thẻ mới khi mất thẻ
+CREATE TABLE IF NOT EXISTS card_data_backup (
+    card_id    UUID        NOT NULL REFERENCES resident_card (card_id) ON DELETE RESTRICT,
+    obj_type   SMALLINT    NOT NULL,                          -- 1 = thông tin cư dân, 2 = ảnh
+    len        INTEGER     NOT NULL,                          -- độ dài bản RÕ (byte) khai báo trên thẻ
+    tag8       BYTEA       NOT NULL,                          -- 8 byte tag (ảnh: SHA-256[0..8); thông tin: 00 x 8)
+    raw        BYTEA       NOT NULL,                          -- vùng lưu nguyên văn (bản mã AES-256-GCM theo khối)
+    updated_by UUID        REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (card_id, obj_type),
+    CONSTRAINT ck_card_backup_type CHECK (obj_type IN (1, 2)),
+    CONSTRAINT ck_card_backup_len  CHECK (len BETWEEN 1 AND 4096),
+    CONSTRAINT ck_card_backup_tag  CHECK (length(tag8) = 8),
+    CONSTRAINT ck_card_backup_raw  CHECK (length(raw) BETWEEN 1 AND 8192)
+);
+
+-- Yêu cầu khôi phục (mất thẻ): maker-checker (người yêu cầu != người phê duyệt) + TTL
+CREATE TABLE IF NOT EXISTS recovery_request (
+    request_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    request_code      VARCHAR(20)  NOT NULL DEFAULT next_recovery_code(),   -- RR-0001
+    card_id           UUID         NOT NULL REFERENCES resident_card (card_id) ON DELETE RESTRICT,   -- thẻ cũ (mất)
+    resident_id       UUID         NOT NULL REFERENCES resident (resident_id) ON DELETE RESTRICT,
+    reason            VARCHAR(255) NOT NULL,
+    status            VARCHAR(10)  NOT NULL DEFAULT 'REQUESTED',
+    identity_verified BOOLEAN      NOT NULL,                                 -- nhân viên đã đối chiếu giấy tờ
+    identity_note     TEXT         NOT NULL,                                 -- ghi chú xác minh (loại giấy tờ, người kiểm tra...)
+    requested_by      UUID         NOT NULL REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    requested_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    expires_at        TIMESTAMPTZ  NOT NULL,                                 -- quá hạn thì không duyệt/thực hiện được nữa
+    approved_by       UUID         REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    approved_at       TIMESTAMPTZ,
+    approve_note      TEXT,
+    rejected_by       UUID         REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    rejected_at       TIMESTAMPTZ,
+    reject_reason     TEXT,
+    cancelled_by      UUID         REFERENCES app_user (user_id) ON DELETE RESTRICT,   -- NULL + cancelled_at: hệ thống hủy do hết hạn
+    cancelled_at      TIMESTAMPTZ,
+    cancel_reason     TEXT,
+    executed_by       UUID         REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    executed_at       TIMESTAMPTZ,
+    new_card_id       UUID         REFERENCES resident_card (card_id) ON DELETE RESTRICT,
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT uq_recovery_request_code UNIQUE (request_code),
+    CONSTRAINT ck_recovery_request_status CHECK (status IN ('REQUESTED','APPROVED','REJECTED','EXECUTED','CANCELLED')),
+    CONSTRAINT ck_recovery_request_identity CHECK (identity_verified AND length(btrim(identity_note)) > 0),
+    CONSTRAINT ck_recovery_request_ttl CHECK (expires_at > requested_at),
+    -- maker-checker ở mức DB: người phê duyệt / từ chối không được là người yêu cầu
+    CONSTRAINT ck_recovery_request_approver CHECK (approved_by IS NULL OR approved_by <> requested_by),
+    CONSTRAINT ck_recovery_request_rejecter CHECK (rejected_by IS NULL OR rejected_by <> requested_by),
+    CONSTRAINT ck_recovery_request_approved CHECK (status NOT IN ('APPROVED','EXECUTED') OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
+    CONSTRAINT ck_recovery_request_rejected CHECK (status <> 'REJECTED' OR (rejected_by IS NOT NULL AND rejected_at IS NOT NULL)),
+    CONSTRAINT ck_recovery_request_executed CHECK (status <> 'EXECUTED'
+        OR (executed_by IS NOT NULL AND executed_at IS NOT NULL AND new_card_id IS NOT NULL AND new_card_id <> card_id))
+);
+CREATE INDEX IF NOT EXISTS ix_recovery_request_status ON recovery_request (status, requested_at DESC);
+CREATE INDEX IF NOT EXISTS ix_recovery_request_card   ON recovery_request (card_id);
+-- Một thẻ chỉ có tối đa 1 yêu cầu đang mở
+CREATE UNIQUE INDEX IF NOT EXISTS uq_recovery_request_open ON recovery_request (card_id) WHERE status IN ('REQUESTED','APPROVED');
 
 -- ---------------------------------------------------------------------
 -- 4. FACILITY: facility, facility_slot, facility_booking, facility_usage
@@ -556,6 +702,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_wallet_tx_reversed_once
     ON wallet_transaction (reverses_transaction_id)
     WHERE reverses_transaction_id IS NOT NULL AND status IN ('PENDING','APPROVED','REVERSED');
 
+-- Phí tiện ích thu khi check-in (facility_usage tạo trước wallet_transaction nên ALTER nằm ở đây).
+-- fee_charged = số tiền đã trừ ví (0 = tiện ích miễn phí); wallet_transaction_id = bút toán PAYMENT/DEBIT tương ứng.
+ALTER TABLE facility_usage
+    ADD COLUMN IF NOT EXISTS fee_charged NUMERIC(18,2) NOT NULL DEFAULT 0 CONSTRAINT ck_usage_fee CHECK (fee_charged >= 0);
+ALTER TABLE facility_usage
+    ADD COLUMN IF NOT EXISTS wallet_transaction_id UUID REFERENCES wallet_transaction (transaction_id) ON DELETE RESTRICT;
+-- Một bằng chứng chữ ký chỉ dùng cho một lượt check-in; một bút toán ví chỉ gắn với một lượt (chống trừ phí hai lần)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_usage_signature
+    ON facility_usage (signature_id) WHERE signature_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_usage_wallet_tx
+    ON facility_usage (wallet_transaction_id) WHERE wallet_transaction_id IS NOT NULL;
+
 -- View đối soát 9.5: balance phải = tổng ledger
 CREATE OR REPLACE VIEW v_wallet_reconciliation AS
 SELECT w.wallet_id,
@@ -591,6 +749,20 @@ CREATE TABLE IF NOT EXISTS parcel (
     updated_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT uq_parcel_code   UNIQUE (parcel_code),
     CONSTRAINT ck_parcel_status CHECK (status IN ('RECEIVED','DELIVERED','NEEDS_REVIEW','RETURNED'))
+);
+
+-- Ảnh chụp bưu phẩm (một ảnh / bưu phẩm; app tự tạo bảng nếu DB cũ chưa có)
+CREATE TABLE IF NOT EXISTS parcel_photo (
+    parcel_id  UUID PRIMARY KEY REFERENCES parcel (parcel_id) ON DELETE RESTRICT,
+    photo_data BYTEA       NOT NULL,
+    mime_type  VARCHAR(30) NOT NULL DEFAULT 'image/jpeg',
+    width_px   INTEGER     NOT NULL,
+    height_px  INTEGER     NOT NULL,
+    byte_size  INTEGER     NOT NULL,
+    updated_by UUID        REFERENCES app_user (user_id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_parcel_photo_size CHECK (byte_size BETWEEN 1 AND 10485760)
 );
 CREATE INDEX IF NOT EXISTS ix_parcel_status_received ON parcel (status, received_at);
 CREATE INDEX IF NOT EXISTS ix_parcel_tracking        ON parcel (tracking_code);
@@ -725,7 +897,7 @@ DECLARE t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY[
         'app_user','app_role','permission','app_setting','building','apartment','resident',
-        'resident_card','card_key','facility','facility_slot','facility_booking','facility_usage',
+        'resident_card','card_key','recovery_key','card_key_escrow','card_data_backup','recovery_request','facility','facility_slot','facility_booking','facility_usage',
         'wallet_account','parcel','parcel_authorization','parcel_handover','service_request']
     LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS trg_%1$s_updated_at ON %1$I', t);
@@ -757,3 +929,10 @@ COMMENT ON COLUMN card_key.public_key  IS 'X.509 SubjectPublicKeyInfo DER của 
 COMMENT ON COLUMN card_key.fingerprint IS 'Hex thường (64 ký tự) của SHA-256 trên khóa công khai RSA dạng thô modulus(256 B)||exponent(3 B).';
 COMMENT ON COLUMN card_challenge.nonce_hash IS 'SHA-256(nonce) dạng BYTEA; nonce rõ không bao giờ lưu.';
 COMMENT ON COLUMN app_user.password_hash IS 'bcrypt (jBCrypt, cost 10) - không plaintext.';
+COMMENT ON COLUMN app_user.resident_id IS 'Tài khoản RESIDENT: cư dân sở hữu; NULL với nhân viên. UNIQUE khi không NULL.';
+COMMENT ON COLUMN app_user.must_change_password IS 'true: mật khẩu tạm do hệ thống cấp, Guard chặn mọi thao tác tới khi đổi mật khẩu.';
+COMMENT ON COLUMN resident_card.pin_changed_at IS 'NULL = cư dân chưa đổi PIN mặc định (thẻ còn cờ PIN_MUST_CHANGE).';
+COMMENT ON TABLE  recovery_key IS 'Khóa Recovery RSA-2048: chỉ lưu public key; private key ở kho khóa PKCS12 riêng (giả lập HSM, xem docs/KEY_MANAGEMENT.md mục 7).';
+COMMENT ON TABLE  card_key_escrow IS 'Bản mã MK (W_recovery, OAEP bằng Recovery public key) và W_DEK của từng thẻ. Không chứa MK/DEK rõ.';
+COMMENT ON TABLE  card_data_backup IS 'Bản MÃ nguyên văn (AES-256-GCM theo khối) của thông tin/ảnh trên thẻ; chỉ giải mã được bằng DEK của thẻ.';
+COMMENT ON TABLE  recovery_request IS 'Yêu cầu khôi phục khi mất thẻ: maker-checker (CHECK approved_by <> requested_by), có TTL; mọi bước có audit_log.';

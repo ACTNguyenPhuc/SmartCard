@@ -16,6 +16,7 @@ import com.smartresident.crypto.Operation;
 import com.smartresident.error.AppException;
 import com.smartresident.error.ErrorCode;
 import com.smartresident.resident.service.ResidentService;
+import com.smartresident.testsupport.IssueTestKit;
 import com.smartresident.testsupport.PgTestSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,8 +36,9 @@ class CardLifecycleServiceTest {
 
     @BeforeEach
     void setUp() {
+        IssueTestKit.installRecoveryKey();
         PgTestSupport.loginAdmin();
-        card = kit.issueFull(new ResidentService().eligibleForCard().get(0).id());
+        card = kit.issueAndChangePin(new ResidentService().eligibleForCard().get(0).id());
     }
 
     private AppException authDenied() {
@@ -174,12 +176,11 @@ class CardLifecycleServiceTest {
         var page = query.search(card.cardNumber(), null, 1, 10);
         assertEquals(1, page.total());
         assertEquals("K-01", page.items().get(0).keyLabel());
-        assertEquals("v1.0", page.items().get(0).appletVersion());
+        assertEquals("v2.0", page.items().get(0).appletVersion());
         assertEquals(1, query.search("K-01", "ACTIVE", 1, 100).items().stream().filter(c -> c.cardId().equals(card.cardId())).count());
         CardDetail d = query.detail(card.cardId());
-        assertTrue(d.publicKeyHex().startsWith("04 "));
-        assertEquals(65 * 3 - 1, d.publicKeyHex().length());
-        assertEquals(4, d.history().size());
+        assertEquals(259 * 3 - 1, d.publicKeyHex().length());   // modulus 256 byte + exponent 3 byte, hex cách nhau
+        assertEquals(3, d.history().size());
         assertEquals("ACTIVE", d.history().get(0).toStatus());
         assertEquals(ChipMatch.Status.MATCH, query.compareWithChip(card.cardId()).status());
         // thẻ seed không khớp chip ảo -> MISMATCH
@@ -193,6 +194,50 @@ class CardLifecycleServiceTest {
         // rút thẻ -> NOT_READ, không lỗi
         kit.sim.removeCard();
         assertEquals(ChipMatch.Status.NOT_READ, query.compareWithChip(card.cardId()).status());
+    }
+
+    @Test
+    void firstPinChangeFromDefaultStampsPinChangedAndIsAudited() {
+        // thẻ khác: cấp xong còn PIN mặc định (PIN_MUST_CHANGE)
+        PgTestSupport.loginAdmin();
+        kit.sim.insertBlankCard();
+        var second = kit.issueFull(new ResidentService().eligibleForCard().get(0).id());
+        assertNull(scalarString("SELECT pin_changed_at FROM resident_card WHERE card_id=?::uuid", second.cardId().toString()));
+        // PIN mới trùng PIN mặc định bị từ chối
+        assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(AppException.class,
+                () -> life.changePin(kit.pinInitial.clone(), kit.pinInitial.clone())).code());
+        assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(AppException.class,
+                () -> life.changePin(kit.pinInitial.clone(), "123456".toCharArray())).code());
+        life.changePin(kit.pinInitial.clone(), "739204".toCharArray());
+        assertNotNull(scalarString("SELECT pin_changed_at FROM resident_card WHERE card_id=?::uuid", second.cardId().toString()));
+        assertEquals(1, count("SELECT count(*) FROM audit_log WHERE action='CARD_PIN_CHANGED' AND entity_id=?", second.cardNumber()));
+        assertEquals(0, count("SELECT count(*) FROM audit_log WHERE details::text LIKE '%739204%'"));
+        assertFalse(kit.svc.getCardInfo().pinMustChange());
+    }
+
+    @Test
+    void unblockPinAcceptsLongPukAndRejectsDefaultPin() {
+        for (int i = 0; i < 4; i++) {
+            try { life.verifyPinOnly("111222".toCharArray()); } catch (AppException ignored) { /* đếm sai tới khi khóa */ }
+        }
+        assertEquals(0, kit.svc.getCardInfo().pinTriesLeft());
+        // PIN mới = PIN mặc định: bị từ chối, PUK không bị tiêu
+        assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(AppException.class,
+                () -> life.unblockPin(card.cardId(), kit.pukBytes(), "123456".toCharArray(), "quên PIN", true)).code());
+        // PUK ngắn hơn 8 hoặc dài hơn 16 chữ số: sai định dạng
+        assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(AppException.class,
+                () -> life.unblockPin(card.cardId(), "1234567".getBytes(), "739204".toCharArray(), "quên PIN", true)).code());
+        life.unblockPin(card.cardId(), kit.pukBytes(), "739204".toCharArray(), "Cư dân quên PIN", true);   // PUK 12 chữ số
+        assertEquals(3, kit.svc.getCardInfo().pinTriesLeft());
+        assertNotNull(scalarString("SELECT pin_changed_at FROM resident_card WHERE card_id=?::uuid", card.cardId().toString()));
+    }
+
+    @Test
+    void revokeKeepsEscrowForLostCardRestore() {
+        assertEquals(1, count("SELECT count(*) FROM card_key_escrow WHERE card_id=?::uuid AND status='ACTIVE'", card.cardId().toString()));
+        life.revoke(card.cardId(), BlockReason.LOST, "Báo mất", ChipOptions.NONE);
+        assertEquals(1, count("SELECT count(*) FROM card_key_escrow WHERE card_id=?::uuid AND status='ACTIVE'", card.cardId().toString()));
+        assertEquals(1, count("SELECT count(*) FROM card_data_backup WHERE card_id=?::uuid", card.cardId().toString()));
     }
 
     @Test

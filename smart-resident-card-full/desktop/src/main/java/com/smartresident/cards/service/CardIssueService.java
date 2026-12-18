@@ -1,6 +1,11 @@
 package com.smartresident.cards.service;
 
 import com.smartresident.card.CardManager;
+import com.smartresident.carddata.CardResidentDataService;
+import com.smartresident.photo.CardPhotoService;
+import com.smartresident.recovery.EscrowService;
+import com.smartresident.recovery.RecoveryKeyService;
+import com.smartresident.resident.service.ResidentAccountService;
 import com.smartresident.card.CardService;
 import com.smartresident.cards.model.BlockReason;
 import com.smartresident.cards.model.CardRecord;
@@ -18,7 +23,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Cấp phát và cấp lại thẻ (FR-06, FR-08, đặc tả 5.1). Service chỉ là "nhà máy" phiên: {@link #begin(UUID)} kiểm tra cư dân
+ * Cấp phát và cấp lại thẻ (FR-06, FR-08, đặc tả 5.1; thiết kế khóa v2: docs/KEY_MANAGEMENT.md). Service chỉ là "nhà máy" phiên: {@link #begin(UUID)} kiểm tra cư dân
  * (bước 1) và trả {@link IssueSession} — đối tượng có trạng thái, UI gọi lần lượt từng bước (mỗi lệnh chạy trong
  * {@code Async}, không trên EDT). Xem javadoc của {@link IssueSession} về luồng, xử lý lỗi và bất biến an toàn.
  *
@@ -30,6 +35,11 @@ public class CardIssueService {
     final Supplier<CardService> cards;
     final Consumer<CardManager.ServerSideState> serverState;
     private final CardLifecycleService lifecycle;
+    final RecoveryKeyService recovery = new RecoveryKeyService();
+    final EscrowService escrow = new EscrowService();
+    final ResidentAccountService accounts = new ResidentAccountService();
+    final CardResidentDataService data;
+    final CardPhotoService photos;
 
     /** Dùng CardManager.get() (reader đang chọn). */
     public CardIssueService() {
@@ -41,6 +51,8 @@ public class CardIssueService {
         this.cards = cards;
         this.serverState = serverState;
         this.lifecycle = new CardLifecycleService(cards, serverState);
+        this.data = new CardResidentDataService(cards);
+        this.photos = new CardPhotoService(cards);
     }
 
     /**
@@ -49,6 +61,7 @@ public class CardIssueService {
      */
     public IssueSession begin(UUID residentId) {
         Guard.require(Permission.CARD_ISSUE);
+        requireRecoveryKey();
         String[] res = Db.tx(c -> checkEligible(c, residentId, null));
         return new IssueSession(this, residentId, res[0], res[1]);
     }
@@ -61,6 +74,7 @@ public class CardIssueService {
     public IssueSession reissue(UUID oldCardId, BlockReason reason, String note, ChipOptions chip) {
         Guard.require(Permission.CARD_ISSUE);
         Guard.require(Permission.CARD_REVOKE);
+        requireRecoveryKey();   // kiểm TRƯỚC khi thu hồi thẻ cũ: không thu hồi rồi mới biết không cấp lại được
         CardRecord[] old = new CardRecord[1];
         Db.txVoid(c -> {
             old[0] = repo.find(c, oldCardId, false);
@@ -72,6 +86,14 @@ public class CardIssueService {
         IssueSession s = begin(old[0].residentId());
         s.previousRevocation(rev);
         return s;
+    }
+
+    /**
+     * Thẻ mới cần khóa Recovery ACTIVE để nạp vào chip (tạo W_recovery). Thiếu: INVALID_STATE kèm hướng dẫn cho Quản trị viên
+     * (RecoveryKeyService.activeKey()). Gọi sớm để không tạo hồ sơ thẻ dở dang.
+     */
+    void requireRecoveryKey() {
+        recovery.activeKey();
     }
 
     /** Kiểm tra cư dân đủ điều kiện (trả {mã, họ tên}); {@code exceptCardId}: thẻ được bỏ qua khi đếm thẻ sống. */

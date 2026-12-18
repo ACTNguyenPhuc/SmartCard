@@ -50,10 +50,10 @@ class UserServiceTest {
     @Test
     void listPagesAndFilters() {
         Page<UserRecord> all = users.list(null, null, null, 1, 3);
-        assertEquals(7, all.total());
+        assertEquals(8, all.total());   // 7 nhân viên + resident01
         assertEquals(3, all.items().size());
         assertEquals(3, all.totalPages());
-        assertEquals(1, users.list(null, null, null, 3, 3).items().size());
+        assertEquals(2, users.list(null, null, null, 3, 3).items().size());
         assertEquals(1, users.list("manager", null, null, 1, 10).total());
         assertEquals(1, users.list(null, "LOCKED", null, 1, 10).total());
         assertEquals("security03", users.list(null, "LOCKED", null, 1, 10).items().get(0).username());
@@ -203,7 +203,7 @@ class UserServiceTest {
     @Test
     void permissionMatrixFromDbMatchesEnum() {
         PermissionMatrix m = users.permissionMatrix();
-        assertEquals(6, m.roles().size());
+        assertEquals(7, m.roles().size());
         assertEquals(Permission.values().length, m.permissions().size());
         assertEquals("ADMIN", m.roles().get(0).roleCode());
         for (Role r : Role.values()) {
@@ -211,7 +211,7 @@ class UserServiceTest {
                 assertEquals(p.grantedTo(r), m.has(r.name(), p.code()), r + " / " + p);
             }
         }
-        assertEquals(6, users.roles().size());
+        assertEquals(7, users.roles().size());
     }
 
     @Test

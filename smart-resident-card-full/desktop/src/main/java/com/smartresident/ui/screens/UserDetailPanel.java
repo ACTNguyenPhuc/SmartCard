@@ -156,7 +156,8 @@ final class UserDetailPanel extends JPanel {
         boolean self = s != null && s.userId().equals(u.userId());
         if ("LOCKED".equals(u.status())) p.add(btn(Buttons.primary("Mở khóa", "lock-open"), () -> actions.unlock(u)));
         p.add(btn(Buttons.secondary("Sửa", "pen"), () -> actions.edit(u)));
-        p.add(btn(Buttons.secondary("Đổi vai trò", "user-shield"), () -> actions.changeRole(u)));
+        boolean residentAccount = "RESIDENT".equals(u.roleCode());   // tài khoản cư dân: vai trò chỉ đọc, do hệ thống cấp cùng thẻ
+        if (!residentAccount) p.add(btn(Buttons.secondary("Đổi vai trò", "user-shield"), () -> actions.changeRole(u)));
         if ("DISABLED".equals(u.status())) p.add(btn(Buttons.secondary("Kích hoạt", "user-check"), () -> actions.toggleStatus(u)));
         else if (!self) p.add(btn(Buttons.secondary("Vô hiệu hóa", "ban"), () -> actions.toggleStatus(u)));
         p.add(btn(Buttons.secondary("Đặt lại mật khẩu", "key"), () -> actions.resetPassword(u)));

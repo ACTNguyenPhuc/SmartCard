@@ -4,6 +4,7 @@ import com.smartresident.db.Page;
 import com.smartresident.facility.model.UsageFilter;
 import com.smartresident.facility.model.UsageRow;
 
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -19,23 +20,32 @@ public final class UsageRepository {
     private static final String SELECT =
             "SELECT u.usage_id, u.booking_id, b.booking_code, u.resident_id, r.resident_code, r.full_name, u.facility_id, "
                     + "f.facility_code, f.name, rc.card_number, u.check_in_at, u.check_out_at, u.is_override, u.override_reason, "
-                    + "cu.full_name, ou.full_name "
+                    + "cu.full_name, ou.full_name, u.fee_charged, wt.tx_code "
                     + "FROM facility_usage u JOIN resident r ON r.resident_id = u.resident_id "
                     + "JOIN facility f ON f.facility_id = u.facility_id "
                     + "LEFT JOIN facility_booking b ON b.booking_id = u.booking_id "
                     + "LEFT JOIN resident_card rc ON rc.card_id = u.card_id "
                     + "LEFT JOIN app_user cu ON cu.user_id = u.checked_by "
-                    + "LEFT JOIN app_user ou ON ou.user_id = u.checked_out_by";
+                    + "LEFT JOIN app_user ou ON ou.user_id = u.checked_out_by "
+                    + "LEFT JOIN wallet_transaction wt ON wt.transaction_id = u.wallet_transaction_id";
 
     private static UsageRow map(ResultSet rs) throws SQLException {
         return new UsageRow(Sql.uuid(rs, 1), Sql.uuid(rs, 2), rs.getString(3), Sql.uuid(rs, 4), rs.getString(5), rs.getString(6),
                 Sql.uuid(rs, 7), rs.getString(8), rs.getString(9), rs.getString(10), Sql.ts(rs, 11), Sql.ts(rs, 12),
-                rs.getBoolean(13), rs.getString(14), rs.getString(15), rs.getString(16));
+                rs.getBoolean(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getBigDecimal(17), rs.getString(18));
     }
 
     public static UsageRow find(Connection c, UUID usageId) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(SELECT + " WHERE u.usage_id = ?")) {
             ps.setObject(1, usageId);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? map(rs) : null; }
+        }
+    }
+
+    /** Lượt đã ghi nhận bằng đúng bằng chứng chữ ký này (idempotency khi gửi lại), hoặc null. */
+    public static UsageRow findBySignature(Connection c, UUID signatureId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(SELECT + " WHERE u.signature_id = ?")) {
+            ps.setObject(1, signatureId);
             try (ResultSet rs = ps.executeQuery()) { return rs.next() ? map(rs) : null; }
         }
     }
@@ -91,17 +101,29 @@ public final class UsageRepository {
 
     public static UUID insert(Connection c, UUID bookingId, UUID residentId, UUID facilityId, UUID cardId, UUID signatureId,
                               boolean override, String overrideReason, UUID checkedBy) throws SQLException {
+        return insert(c, null, bookingId, residentId, facilityId, cardId, signatureId, override, overrideReason, checkedBy,
+                BigDecimal.ZERO, null);
+    }
+
+    /** usageId null = DB sinh; có phí: usageId = transaction_id đã ký, feeCharged/walletTxId = bút toán ví. */
+    public static UUID insert(Connection c, UUID usageId, UUID bookingId, UUID residentId, UUID facilityId, UUID cardId,
+                              UUID signatureId, boolean override, String overrideReason, UUID checkedBy, BigDecimal feeCharged,
+                              UUID walletTxId) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
-                "INSERT INTO facility_usage(booking_id, resident_id, facility_id, card_id, signature_id, is_override, "
-                        + "override_reason, checked_by) VALUES (?,?,?,?,?,?,?,?) RETURNING usage_id")) {
-            Sql.setUuid(ps, 1, bookingId);
-            ps.setObject(2, residentId);
-            ps.setObject(3, facilityId);
-            Sql.setUuid(ps, 4, cardId);
-            Sql.setUuid(ps, 5, signatureId);
-            ps.setBoolean(6, override);
-            ps.setString(7, overrideReason);
-            Sql.setUuid(ps, 8, checkedBy);
+                "INSERT INTO facility_usage(usage_id, booking_id, resident_id, facility_id, card_id, signature_id, is_override, "
+                        + "override_reason, checked_by, fee_charged, wallet_transaction_id) "
+                        + "VALUES (COALESCE(?, gen_random_uuid()),?,?,?,?,?,?,?,?,?,?) RETURNING usage_id")) {
+            Sql.setUuid(ps, 1, usageId);
+            Sql.setUuid(ps, 2, bookingId);
+            ps.setObject(3, residentId);
+            ps.setObject(4, facilityId);
+            Sql.setUuid(ps, 5, cardId);
+            Sql.setUuid(ps, 6, signatureId);
+            ps.setBoolean(7, override);
+            ps.setString(8, overrideReason);
+            Sql.setUuid(ps, 9, checkedBy);
+            ps.setBigDecimal(10, feeCharged == null ? BigDecimal.ZERO : feeCharged);
+            Sql.setUuid(ps, 11, walletTxId);
             try (ResultSet rs = ps.executeQuery()) { rs.next(); return Sql.uuid(rs, 1); }
         }
     }

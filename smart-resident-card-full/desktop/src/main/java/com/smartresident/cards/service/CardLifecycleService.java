@@ -1,5 +1,6 @@
 package com.smartresident.cards.service;
 
+import com.smartresident.cardauth.CardAuthFlow;
 import com.smartresident.audit.Audit;
 import com.smartresident.card.Apdu;
 import com.smartresident.card.CardInfo;
@@ -104,31 +105,39 @@ public class CardLifecycleService {
 
         String target = revoke ? "REVOKED" : "BLOCKED";
         String[] number = new String[1];
-        Db.txVoid(c -> {
-            CardRecord k = repo.find(c, cardId, true);
-            if (k == null) throw new AppException(ErrorCode.NOT_FOUND, "Không tìm thấy thẻ.");
-            number[0] = k.cardNumber();
-            checkTransition(k, revoke);
-            Session s = Session.current();
-            UUID actor = s == null ? null : s.userId();
-            int revokedKeys = 0;
-            if (revoke) {
-                repo.markRevoked(c, cardId, reason.name(), n);
-                revokedKeys = repo.revokeKeys(c, cardId);
-            } else {
-                repo.markBlocked(c, cardId, reason.name(), n);
-            }
-            repo.addHistory(c, cardId, k.status(), target, reason.name() + (n == null ? "" : ": " + n), actor);
-            Map<String, Object> d = new LinkedHashMap<>();
-            d.put("from", k.status());
-            d.put("reason", reason.name());
-            if (n != null) d.put("note", n);
-            if (revoke) d.put("revokedKeys", revokedKeys);
-            Audit.logCritical(c, revoke ? "CARD_REVOKED" : "CARD_BLOCKED", "CARD", k.cardNumber(), Audit.SUCCESS, d);
-        });
+        Db.txVoid(c -> number[0] = changeStateInTx(c, cardId, reason, n, revoke));
         // DB đã commit: từ đây xác thực online bị từ chối. Phần chip chỉ là bổ sung.
         return chipFollowUp(cardId, number[0], target, opt, Apdu.STATE_BLOCKED,
                 revoke ? CardManager.ServerSideState.REVOKED : CardManager.ServerSideState.BLOCKED);
+    }
+
+    /**
+     * Phần DB của khóa/thu hồi, chạy trong transaction của người gọi (khóa dòng thẻ, kiểm tra chuyển trạng thái, đổi trạng thái,
+     * thu hồi khóa nếu thu hồi, ghi card_status_history và audit fail-closed). Trả số thẻ. KHÔNG kiểm quyền: người gọi đã Guard.
+     * Ký quỹ khóa (card_key_escrow) và bản sao lưu bản mã KHÔNG bị xóa khi thu hồi - cần cho khôi phục khi mất thẻ.
+     */
+    String changeStateInTx(java.sql.Connection c, UUID cardId, BlockReason reason, String note, boolean revoke) throws java.sql.SQLException {
+        String target = revoke ? "REVOKED" : "BLOCKED";
+        CardRecord k = repo.find(c, cardId, true);
+        if (k == null) throw new AppException(ErrorCode.NOT_FOUND, "Không tìm thấy thẻ.");
+        checkTransition(k, revoke);
+        Session s = Session.current();
+        UUID actor = s == null ? null : s.userId();
+        int revokedKeys = 0;
+        if (revoke) {
+            repo.markRevoked(c, cardId, reason.name(), note);
+            revokedKeys = repo.revokeKeys(c, cardId);
+        } else {
+            repo.markBlocked(c, cardId, reason.name(), note);
+        }
+        repo.addHistory(c, cardId, k.status(), target, reason.name() + (note == null ? "" : ": " + note), actor);
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("from", k.status());
+        d.put("reason", reason.name());
+        if (note != null) d.put("note", note);
+        if (revoke) d.put("revokedKeys", revokedKeys);
+        Audit.logCritical(c, revoke ? "CARD_REVOKED" : "CARD_BLOCKED", "CARD", k.cardNumber(), Audit.SUCCESS, d);
+        return k.cardNumber();
     }
 
     private static void checkTransition(CardRecord k, boolean revoke) {
@@ -250,8 +259,10 @@ public class CardLifecycleService {
             String rs = SqlUtil.trimToNull(reason);
             if (rs == null) throw new AppException(ErrorCode.VALIDATION_ERROR, "Vui lòng nhập lý do mở khóa PIN.");
             if (rs.length() > 200) throw new AppException(ErrorCode.VALIDATION_ERROR, "Lý do tối đa 200 ký tự.");
-            if (puk == null || puk.length != Apdu.PUK_LEN) throw new AppException(ErrorCode.VALIDATION_ERROR, "Mã PUK gồm 8 chữ số.");
-            PinPolicy.validate(newPin);
+            if (puk == null || !Apdu.isPukFormat(puk, 0, puk.length)) {
+                throw new AppException(ErrorCode.VALIDATION_ERROR, "Mã PUK gồm " + Apdu.PUK_MIN_LEN + "–" + Apdu.PUK_MAX_LEN + " chữ số.");
+            }
+            PinPolicy.validateNewPin(newPin);   // PIN mới theo chính sách và KHÔNG được là PIN mặc định
             CardRecord rec = loadCard(cardId);
             requireUsableForPin(rec);
             CardService svc = cards.get();
@@ -277,6 +288,7 @@ public class CardLifecycleService {
             d.put("identityVerified", true);
             Db.txVoid(c -> {
                 repo.addHistory(c, cardId, rec.status(), rec.status(), "Mở khóa PIN: " + rs, s == null ? null : s.userId());
+                repo.markPinChanged(c, cardId);   // chip đã xóa PIN_MUST_CHANGE khi đặt PIN mới: DB phải khớp
                 Audit.logCritical(c, "CARD_PIN_UNBLOCKED", "CARD", rec.cardNumber(), Audit.SUCCESS, d);
             });
         } finally {
@@ -294,7 +306,7 @@ public class CardLifecycleService {
     public void changePin(char[] oldPin, char[] newPin) {
         try {
             Guard.require(Permission.CARD_VERIFY);
-            PinPolicy.validate(newPin);
+            PinPolicy.validateNewPin(newPin);   // 6–8 số, không dễ đoán, không phải PIN mặc định
             if (Arrays.equals(oldPin, newPin)) throw new AppException(ErrorCode.VALIDATION_ERROR, "PIN mới phải khác PIN hiện tại.");
             CardService svc = cards.get();
             CardInfo info = svc.getCardInfo();
@@ -303,13 +315,28 @@ public class CardLifecycleService {
             if (info.state() != Apdu.STATE_ACTIVE) {
                 throw new AppException(ErrorCode.INVALID_STATE, "Thẻ trên chip chưa ở trạng thái ACTIVE.");
             }
+            final boolean first = info.pinMustChange();   // cờ PIN_MUST_CHANGE trước khi đổi: đây là lần đổi PIN mặc định đầu tiên
             try {
                 verifyOnChip(svc, rec, oldPin);
                 svc.changePin(newPin);
             } finally {
                 svc.resetSessionQuietly();
             }
-            Audit.log("CARD_PIN_CHANGED", "CARD", rec.cardNumber(), Audit.SUCCESS, Map.of());
+            // chip đã đổi PIN (và xóa cờ). Ghi DB là bổ sung: không làm mất kết quả đã thành công trên chip nếu DB lỗi.
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("firstChange", first);
+            try {
+                Db.txVoid(c -> {
+                    repo.markPinChanged(c, rec.cardId());
+                    Audit.logCritical(c, "CARD_PIN_CHANGED", "CARD", rec.cardNumber(), Audit.SUCCESS, d);
+                });
+            } catch (AppException e) {
+                if (first) {
+                    throw new AppException(e.code(), "PIN đã được đổi trên thẻ nhưng hệ thống chưa ghi nhận được (" + e.getMessage()
+                            + "). Hãy mở lại màn hình để đồng bộ.", e);
+                }
+                Audit.log("CARD_PIN_CHANGED", "CARD", rec.cardNumber(), Audit.SUCCESS, d);
+            }
         } finally {
             wipe(oldPin);
             wipe(newPin);
@@ -345,10 +372,17 @@ public class CardLifecycleService {
             } catch (AppException ignored) {
                 // giữ giá trị trước đó
             }
+            boolean mustChange = info.pinMustChange();
+            try {
+                mustChange = svc.getCardInfo().pinMustChange();
+            } catch (AppException ignored) {
+                // giữ giá trị trước đó
+            }
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("retriesLeft", left);
+            if (mustChange) d.put("pinChangeRequired", true);
             Audit.log("PIN_VERIFY_OK", "CARD", rec.cardNumber(), Audit.SUCCESS, d);
-            return new PinVerifyResult(rec.cardId(), rec.cardNumber(), left);
+            return new PinVerifyResult(rec.cardId(), rec.cardNumber(), left, mustChange);
         } finally {
             wipe(pin);
         }
@@ -358,7 +392,7 @@ public class CardLifecycleService {
 
     private void verifyOnChip(CardService svc, CardRecord rec, char[] pin) {
         try {
-            svc.verifyPin(pin);
+            CardAuthFlow.verifyPinThenCardAuth(svc, pin);
         } catch (AppException e) {
             if (e.code() == ErrorCode.PIN_INVALID || e.code() == ErrorCode.PIN_BLOCKED) {
                 Map<String, Object> d = new LinkedHashMap<>();

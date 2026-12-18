@@ -153,8 +153,8 @@ Thành phần dùng chung (`ui.components`): `Buttons` (primary/secondary/danger
 
 ## 6. Tài khoản demo (seed)
 
-`admin / Admin@123`; `manager`, `reception`, `security`, `finance`, `facility` đều `Demo@123`. Reader ảo "Simulator (phần mềm)" chạy được mọi luồng thẻ không cần phần cứng.
+`admin / Admin@123`; `manager`, `reception`, `security`, `finance`, `facility` đều `Demo@123`; cư dân `resident01 / Demo@123` (liên kết CD-0001, role RESIDENT, chỉ thấy màn Thẻ của tôi). Reader ảo "Simulator (phần mềm)" chạy được mọi luồng thẻ không cần phần cứng.
 
 ## 7. Quyết định đã chốt (mục 14 của đặc tả)
 
-Thuật toán ECDSA P-256/SHA-256 (xem APDU_SPEC). PIN 6–8 số, retry 3, đổi PIN lần đầu; PUK 8 số, retry 5. PostgreSQL ≥ 14 (dev/test: embedded 16.4). Ví online, DB là nguồn số dư; public key lưu nội bộ DB (không PKI). Thông tin trên chip: chỉ card_id/key reference.
+**(v2, xem KEY_MANAGEMENT.md và APDU_SPEC.md)** RSA-2048 RSASSA-PSS/SHA-256 (PSS làm thủ công trên thẻ vì sign() PSS gốc làm sập simulator) cho xác thực thẻ và ký giao dịch (khóa riêng RSA bọc bằng MK thành W_AUTH, chỉ dùng được sau PIN: xác thực thẻ = PIN rồi RSA-PSS; không nằm trong escrow, khôi phục sinh khóa mới); AES-256-GCM cho ảnh và thông tin cư dân; MK/DEK sinh trên thẻ, KEK = PBKDF2-HMAC-SHA256(PIN hoặc PUK); W_recovery = RSA-OAEP(MK) lưu DB. PIN mặc định cấu hình (`card.default_pin`), bắt buộc đổi ở lần đầu; PIN 6–8 số, retry 3; PUK 8–16 số, retry 5. PostgreSQL ≥ 14 (dev/test: embedded 16.4). Ví online, DB là nguồn số dư; public key lưu nội bộ DB (không PKI). Thông tin trên chip: card_id/key reference, ảnh chân dung và thông tin cư dân (mã hóa AES, chỉ đọc được khi có PIN). Nạp tiền ví cần PIN + chữ ký thẻ (operation TOPUP) như thanh toán.

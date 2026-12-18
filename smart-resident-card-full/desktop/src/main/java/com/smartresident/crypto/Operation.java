@@ -10,13 +10,14 @@ public enum Operation {
     PAYMENT(0x0003),
     PARCEL_HANDOVER(0x0004),
     FACILITY_CHECKIN(0x0005),
-    FACILITY_CHECKOUT(0x0006);
+    FACILITY_CHECKOUT(0x0006),
+    TOPUP(0x0007);
 
     private final int code;
 
     Operation(int code) { this.code = code; }
 
-    /** Mã số (0x0001..0x0006). */
+    /** Mã số (0x0001..0x0007). */
     public int code() { return code; }
 
     /** 2 byte big-endian. */

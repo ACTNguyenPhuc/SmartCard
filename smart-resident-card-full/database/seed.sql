@@ -4,7 +4,8 @@
 --     psql -v ON_ERROR_STOP=1 -1 -d smartresident -f database/seed.sql
 --
 -- Tài khoản demo:  admin / Admin@123 ;  manager, reception, security,
---                  finance, facility (và security03 - đang LOCKED) / Demo@123
+--                  finance, facility (và security03 - đang LOCKED) / Demo@123 ;
+--                  resident01 (RESIDENT, liên kết CD-0001) / Demo@123
 --   password_hash là bcrypt thật (jBCrypt 0.4, cost 10), sinh bằng chương trình Java.
 --
 -- Quyền: bảng permission / role_permission được SINH TỪ
@@ -13,7 +14,7 @@
 -- THỜI GIAN TƯƠNG ĐỐI: dữ liệu "hôm nay" dùng CURRENT_DATE +/- n ngày để
 --   dashboard luôn có booking/giao dịch/bưu phẩm của ngày hiện tại.
 --
--- LƯU Ý VỀ THẺ DEMO: public key trong card_key là cặp khóa ECDSA P-256 SINH THẬT
+-- LƯU Ý VỀ THẺ DEMO: public key trong card_key là cặp khóa RSA-2048 SINH THẬT
 --   (SPKI DER + fingerprint đúng) nhưng PRIVATE KEY ĐÃ BỊ HỦY -> thẻ seed KHÔNG có
 --   private key tương ứng trên chip/simulator và không thể ký challenge. Chữ ký trong
 --   signature_record của seed cũng chỉ là placeholder. Thẻ thật để thử luồng
@@ -46,7 +47,8 @@ INSERT INTO app_role (role_code, role_name, description) VALUES
   ('RECEPTION', 'Lễ tân',                'Tra cứu cư dân, ghi nhận bưu phẩm, xác nhận bàn giao.'),
   ('SECURITY',  'Nhân viên an ninh',     'Xác thực thẻ, kiểm tra trạng thái và xác nhận quyền sử dụng tiện ích.'),
   ('FINANCE',   'Thu ngân / tài chính',  'Nạp ví, ghi nhận thanh toán, tra cứu và đối soát giao dịch.'),
-  ('FACILITY',  'Nhân viên tiện ích',    'Quản lý lịch và xác nhận sử dụng tiện ích được phân công.');
+  ('FACILITY',  'Nhân viên tiện ích',    'Quản lý lịch và xác nhận sử dụng tiện ích được phân công.'),
+  ('RESIDENT',  'Cư dân',                'Tài khoản cư dân: xem thông tin/trạng thái thẻ của mình và đổi PIN (CARD_SELF).');
 
 -- >>> BẮT ĐẦU phần sinh từ Permission.java
 INSERT INTO permission (permission_code, description) VALUES
@@ -67,6 +69,11 @@ INSERT INTO permission (permission_code, description) VALUES
   ('CARD_BLOCK', 'Khóa thẻ'),
   ('CARD_REVOKE', 'Thu hồi thẻ'),
   ('CARD_UNBLOCK', 'Mở khóa PIN'),
+  ('CARD_SELF', 'Cư dân tự xem thẻ của mình / đổi PIN'),
+  ('RECOVERY_REQUEST', 'Tạo yêu cầu khôi phục thẻ (kèm xác minh danh tính)'),
+  ('RECOVERY_APPROVE', 'Phê duyệt / từ chối yêu cầu khôi phục'),
+  ('RECOVERY_EXECUTE', 'Thực hiện khôi phục Master Key sang thẻ mới'),
+  ('RECOVERY_KEY_MANAGE', 'Quản lý vòng đời khóa Recovery'),
   ('FACILITY_VIEW', 'Xem tiện ích / booking'),
   ('FACILITY_MANAGE', 'Quản lý danh mục tiện ích'),
   ('BOOKING_MANAGE', 'Tạo / hủy booking'),
@@ -138,6 +145,13 @@ SELECT r.role_id, p.permission_id
     ('MANAGER','CARD_REVOKE'),
     ('SECURITY','CARD_REVOKE'),
     ('ADMIN','CARD_UNBLOCK'),
+    ('RESIDENT','CARD_SELF'),
+    ('ADMIN','RECOVERY_REQUEST'),
+    ('MANAGER','RECOVERY_REQUEST'),
+    ('RECEPTION','RECOVERY_REQUEST'),
+    ('ADMIN','RECOVERY_APPROVE'),
+    ('ADMIN','RECOVERY_EXECUTE'),
+    ('ADMIN','RECOVERY_KEY_MANAGE'),
     ('ADMIN','FACILITY_VIEW'),
     ('MANAGER','FACILITY_VIEW'),
     ('SECURITY','FACILITY_VIEW'),
@@ -238,7 +252,14 @@ INSERT INTO app_setting (setting_key, setting_value, category, description) VALU
   ('auth.lock_minutes',             '15',                 'AUTH',    'Thời gian khóa tự động (phút); Admin có thể mở khóa thủ công'),
   ('auth.idle_lock_minutes',        '15',                 'AUTH',    'Tự khóa màn hình sau N phút không hoạt động (0 = tắt)'),
   ('card.aid',                      'F053524341524401',   'CARD',    'AID applet (hex) - khớp docs/APDU_SPEC.md'),
-  ('card.algorithm_profile',        'ECDSA-P256-SHA256',  'CARD',    'Profile thuật toán chữ ký (secp256r1 + SHA-256)'),
+  ('card.algorithm_profile',        'RSA2048-PSS-SHA256', 'CARD',    'Profile thuật toán xác thực thẻ (RSA-2048 RSASSA-PSS, SHA-256, salt 32 B)'),
+  ('card.default_pin',              '123456',             'CARD',    'PIN mặc định CÔNG KHAI khi cấp thẻ; applet chặn đọc dữ liệu/ký giao dịch tới khi cư dân đổi PIN (PIN_MUST_CHANGE)'),
+  ('card.kdf_iterations',           '50000',              'CARD',    'Số vòng PBKDF2-HMAC-SHA256 trên thẻ (KEK_PIN/KEK_PUK); tham chiếu, cần hiệu chỉnh trên thẻ thật'),
+  ('card.kdf_iterations_min',       '20000',              'CARD',    'Ngưỡng tối thiểu: từ chối cấp thẻ production nếu card.kdf_iterations thấp hơn'),
+  ('card.puk_min_len',              '8',                  'CARD',    'Độ dài PUK tối thiểu (chữ số)'),
+  ('card.puk_max_len',              '16',                 'CARD',    'Độ dài PUK tối đa (chữ số)'),
+  ('card.recovery.store_path',      '',                   'CARD',    'Đường dẫn kho khóa Recovery PKCS12; để trống = ~/.smartresident/recovery.p12 (hoặc -Dsrc.recovery.store)'),
+  ('recovery.request_ttl_days',     '7',                  'RECOVERY','Hiệu lực yêu cầu khôi phục thẻ (ngày): quá hạn thì không duyệt/thực hiện được'),
   ('card.apdu_timeout_ms',          '5000',               'CARD',    'Timeout mỗi lệnh APDU (ms)'),
   ('card.challenge_ttl_seconds',    '60',                 'CARD',    'Thời hạn challenge (giây); mỗi challenge chỉ dùng một lần'),
   ('card.pin_min_len',              '6',                  'CARD',    'Độ dài PIN tối thiểu'),
@@ -300,6 +321,17 @@ INSERT INTO resident (resident_code, full_name, date_of_birth, id_number, phone,
   ('CD-0021', 'Dương Quốc Hưng',       '1990-08-16', NULL,           '0961 566 788', 'hung.dq@mail.com',   'ACTIVE',    pg_temp.aid('B-1008'), 'THANH_VIEN'),
   ('CD-0022', 'Kiều Ngọc Diệp',        '1997-04-04', NULL,           '0972 677 899', 'diep.kn@mail.com',   'ACTIVE',    pg_temp.aid('A-0803'), 'THANH_VIEN');
 
+-- Tài khoản cư dân demo (RESIDENT) liên kết cư dân CD-0001 (đang có thẻ SRC-000101): resident01 / Demo@123
+-- (không bắt đổi mật khẩu để demo nhanh; tài khoản do hệ thống tạo khi cấp thẻ luôn có must_change_password = true)
+INSERT INTO app_user (username, password_hash, full_name, email, phone, status, failed_login_count, resident_id, must_change_password)
+SELECT 'resident01', '$2a$10$jIH7oSiCvCk0poajUIKO8eAR39IxaI1Aqh/v9Pw3NxrHdgYODE.2m', r.full_name, r.email, r.phone, 'ACTIVE', 0, r.resident_id, false
+  FROM resident r WHERE r.resident_code = 'CD-0001';
+INSERT INTO user_role (user_id, role_id, assigned_at, assigned_by)
+SELECT pg_temp.uid('resident01'), role_id, now() - interval '30 days', pg_temp.uid('admin') FROM app_role WHERE role_code = 'RESIDENT';
+INSERT INTO user_role_history (user_id, role_id, action, reason, actor_id, event_time)
+SELECT ur.user_id, ur.role_id, 'GRANTED', 'Khởi tạo tài khoản cư dân demo', pg_temp.uid('admin'), ur.assigned_at
+  FROM user_role ur WHERE ur.user_id = pg_temp.uid('resident01');
+
 -- =====================================================================
 -- 5. THẺ, KHÓA CÔNG KHAI, LỊCH SỬ VÒNG ĐỜI
 -- =====================================================================
@@ -328,25 +360,25 @@ INSERT INTO resident_card (card_number, resident_id, status, block_reason, block
   ('SRC-000150', pg_temp.rid('CD-0006'), 'PENDING', NULL, NULL, NULL, 'v1.2',
         pg_temp.ts(-222,'13:20'), NULL, NULL, NULL, pg_temp.uid('manager'), pg_temp.ts(-222,'13:05')),
   ('SRC-000151', pg_temp.rid('CD-0012'), 'PERSONALIZATION_FAILED', NULL, NULL,
-        'Sinh cặp khóa trên thẻ thất bại (thẻ không hỗ trợ ECDSA P-256)', 'v1.2',
+        'Sinh cặp khóa trên thẻ thất bại (thẻ không hỗ trợ RSA-2048)', 'v1.2',
         NULL, NULL, NULL, NULL, pg_temp.uid('manager'), pg_temp.ts(-3, '10:20'));
 
--- Khóa công khai (SPKI DER, ECDSA P-256) - xem ghi chú đầu file về private key đã hủy
+-- Khóa công khai (SPKI DER, RSA-2048) - xem ghi chú đầu file về private key đã hủy
 INSERT INTO card_key (card_id, key_label, public_key, fingerprint, status, valid_from, valid_to, revoked_at) VALUES
-  (pg_temp.cid('SRC-000064'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d0301070342000408dd03b9aee61a38f6089aed3a0b4db7dd67b095fac69ec231f46597631d842f05206e044fa528e9c9d17a7aacf043a74fb7bd266c27afb97d3bf25bc59c5c8c','hex'),  'ff3e3e4c01715d703dae75eb20d90cc469854dd344a05db2a83a92d72b342971',  'REVOKED',    pg_temp.ts(-381,'09:50'), NULL, pg_temp.ts(-299,'08:50')),
-  (pg_temp.cid('SRC-000087'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d03010703420004235edf6b38501913bc50a544a9f626fd71cd233492ba8b180b59fd0eefd49d190cca3645b0db99a995f16b47dd20eed28dd01e5158e5257be8f10520687afc39','hex'),  '4958b99e0b3f2ae337bdbb72f3e32ac2669437fda07f369d8566e3bff4bc8678',  'REVOKED',    pg_temp.ts(-338,'10:25'), NULL, pg_temp.ts(-200,'09:00')),
-  (pg_temp.cid('SRC-000087'), 'K-02', decode('3059301306072a8648ce3d020106082a8648ce3d0301070342000445c4adc411991ec74d721aef91ea345060b0fd0e15d75dafe55ca71e7cd917a42f7000272bd55a01715d89668ff227477f55ee4fc455ef5c6d031fd3c5971947','hex'),  '56f76917f5c1963d89657b4399121c39c93baddf12996bf9d88de8e30d939b3c',  'REVOKED',    pg_temp.ts(-200,'09:00'), NULL, pg_temp.ts(0, '08:55')),
-  (pg_temp.cid('SRC-000101'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d030107034200049c4e9a0600bcbbcb453abb572acd030f94585d92cdabefb4f52c8b3fd11e5f22f0ec336fb64f18064e7ed14e3499e42c79211bb530b2052ec3fafe5dcc388ddb','hex'),  '8b63dab03ce0855d4ce44144a0027776bba1948724cd2131f1ef0f3f96ff5e81',  'REVOKED',    pg_temp.ts(-269,'09:40'), NULL, pg_temp.ts(-188,'10:00')),
-  (pg_temp.cid('SRC-000101'), 'K-02', decode('3059301306072a8648ce3d020106082a8648ce3d030107034200040361c19e35fed77f1e8a5c7b25e920c59b75a6b27f8e92593b543263fea084e45473fa0c18901e101f44c920b9e2e0481297a1ca60b666b1a8dcead9a0d17cb6','hex'),  '0efa2d9347511a74d913ca04a7ea0c8e67df92a774aa6dc2fdd585ce8b99e63d',  'REVOKED',    pg_temp.ts(-188,'10:00'), NULL, pg_temp.ts(-52,'14:30')),
-  (pg_temp.cid('SRC-000101'), 'K-03', decode('3059301306072a8648ce3d020106082a8648ce3d030107034200049cc15e5f880f4275d1db1be1249538aa493bb1c3908dd07fdc33e5d152dab67f7b3d68b0414f623d1ee04d62ee767289038c6c3e71901fc8689088be49c3cdce','hex'),  'c4f87f08a87166f4bf517cfda9ab9e8f11329a5c4edfe468653bd53e3881b1cb',  'ACTIVE',     pg_temp.ts(-52,'14:30'), NULL, NULL),
-  (pg_temp.cid('SRC-000102'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d03010703420004a8d5a0085a3d3a9f42b97973acba6ee43811421dc5230fe7f7157a39f6a202a3691b2bd6876b30d1eba7cf51501f3f518f20f44d7e44a153c34176ab4d7a2a62','hex'),  '1321c17c519f5e5a179a5f4c4172e0ff0afc42994d3daf5608c0853bd63f19dd',  'ACTIVE',     pg_temp.ts(-266,'14:55'), NULL, NULL),
-  (pg_temp.cid('SRC-000103'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d03010703420004bb90b42115d3f30a6049d781ac5a0438d3aff3cb0f5fa733f195fc3523fc139b393f5c42ec52058078e1dbf8bc915ef8a22596a33bc0566bd24b6883b30adbf3','hex'),  '5a34cdb8200ae0ec95405de9dd3417156539640ffb646c734229bd0874b38aaa',  'ACTIVE',     pg_temp.ts(-299,'09:30'), NULL, NULL),
-  (pg_temp.cid('SRC-000104'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d03010703420004c89a36fe64d384b3748ddcfe9f6d75446fb911fb1ab99959965b788eb69de998101ae3c4c8b8fd0669914ba457b6e84c6776d8c179f722c7cbc688d94354d366','hex'),  'bf55a7ccfc9bad59604daac3d279b20a772bb183dd7d19b661016a2150452889',  'ACTIVE',     pg_temp.ts(-261,'11:00'), NULL, NULL),
-  (pg_temp.cid('SRC-000105'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d03010703420004d1b69259cb35399e98056f539903d7811cc0ad2f3bc80ffd212f102ca45ae2242e178d8c7ddc35c5a06c0141a789a7f39a88195f776ad0920039029ba7b7f687','hex'),  'c40cd6a487e2bd79f0f3a9359cc2765d579c4d2a465c08cb58aa7598b75cead4',  'ACTIVE',     pg_temp.ts(-248,'09:15'), NULL, NULL),
-  (pg_temp.cid('SRC-000106'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d0301070342000453a812270f7842314f8070636283ed2ccd4905ffec2cbe369be185ff38916fe5045cd9c1df02a906a897d01900bf58129f7b572d3cff27063579fcb2259081a7','hex'), '7c315e3991c389e1bbef5950bebd09960c93eaf13eca7121a91a7ac9697c2e15', 'ACTIVE',     pg_temp.ts(-235,'15:30'), NULL, NULL),
-  (pg_temp.cid('SRC-000107'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d03010703420004cbcfd786591cc2740aa95959d762e2175c5b19fa4016feba5bf7023b406f3c1f8ef8d3970313842a5816222da654b007c3715a0b3b14a5e83d448c1bcb1a042f','hex'), '1839d3631c8529ed88584b9db990ec380effb0b77769c1125426b52c449dbfca', 'ACTIVE',     pg_temp.ts(-215,'11:20'), NULL, NULL),
-  (pg_temp.cid('SRC-000108'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d0301070342000471e80ada74a0112f4da9a82c4b46e3d6c18430bc5567601c58f74a52f278b12ca594c5d48678e161b89ae5df6f26f392466bc3654e66b712086fd7a71fdef35f','hex'), '9b4ea9583c446e8a968d7b6117a207bff6ddef4b31fbbd3ffae1358b908973d6', 'ACTIVE',     pg_temp.ts(-171,'10:05'), NULL, NULL),
-  (pg_temp.cid('SRC-000150'), 'K-01', decode('3059301306072a8648ce3d020106082a8648ce3d03010703420004452c5ecda07762a21040b610fd34b622db99f429fede597f0fe156fda5874e24a07cbacfe12b5ef8734fdca9198acda4122cc8784f02f36c83ab232115a9ea17','hex'), '1ebca77c7088995fdf4fa5bab56798ab813f84e432096a50a17db5344442afd0', 'REGISTERED', pg_temp.ts(-222,'13:20'), NULL, NULL);
+  (pg_temp.cid('SRC-000064'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100c608b43f5fbcd7506d810c17c1946329587310f77ca158edace560a2d79c762b67d25d669088163c103a79ac4475197625aae96ef21bdd34985ee7c8f16eb8f7807142f52f3356fa5b4ac0cc17138bb8ac98033aa3120ddea861876c99f064354b80fe4a580374390a31b2e3c1d8ca6b827744718ee32f09c563c2a7a649a7c51476abf682b3d912bfafdd5abfbb2a635466e5c9f51a925bab969ec5a13420ee94f44f19c92b9bb0dbec95660a3a2f687090eaaa88b3d576490888b53814646c8354ee09676c318d6aa3f78f33efbc064377e3762744b80b90925679fff0b80989dc193045c0102a6869be934e9e4d5042c92bad816e3ab05c5bde7c6699acbd0203010001','hex'),  'a9a7a82374bf3e3f5cdefa9ed3aa87ff86cf99715f77ba4defee525d7ef6f24d',  'REVOKED',    pg_temp.ts(-381,'09:50'), NULL, pg_temp.ts(-299,'08:50')),
+  (pg_temp.cid('SRC-000087'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a028201010088986a83b1569ac3f59ca460b1c9a7ceed142b40df85a3cabd02240fc93a281032542e83a7ff6d064a4373978069d1ec17991431d0b4db8e458e451b863bc3450cd6a0224c31d4c04bba9ee68e78b7f14fd476ab508b816d72bc934a120284b209b8d1989a1d73a581065d4e4220debdd0e2e0e7f85ad25909897605b7d762fd01542b5ad957a42abc783be4a501e5fc3cbbd3b991c97b867cf6b30f23db1fd98157842d777cc608b4c78992afd98512d9bdeb981b7c6f4ea4242311955125e08291532a9f784256d99930a88c6f07e8d5e807842b36d03cd3c0b688010b05933cc0090e101d2296ebb0910254b61ef0cf7bebdf5cbc0c013f01e04d4c94b7f90203010001','hex'),  '0d6037ef6f55bbf0f3b490a9db0eb51f3bfd7d6583a04e465b5a5e5508072867',  'REVOKED',    pg_temp.ts(-338,'10:25'), NULL, pg_temp.ts(-200,'09:00')),
+  (pg_temp.cid('SRC-000087'), 'K-02', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100b4e2431939e71695ac9dd49e8ffb1ac08183831bc776ae3ef4732bfd44e7a715bb0712965371d1f12d191053685e87521988eecb194acdf461ddb55988832f02f0d67eaaa225a2efeab4606442a04e2df0c870e918e53abdcff82623670522b1a9d80e45c9521752fa3a1fed9512f4d9d7004689a95ef4e504acd30509268e3f13de9c47dc092474020b4da2a012288ffadd1449a30dc2754aeb4c74784170c9706dcf3f033f398b333f552245e942b9757073ecb49eb7c9979fb6c1efd67fce89fb45432851428c15ab5cbd8abe2a2b4dfc34dcf28f2347079d2f96df6164659f1364a2c6b0d48564e3ced6c980652b93f4060f39dba2727e887c237b99c09d0203010001','hex'),  'bccb448bbc01ac5c2e0f54529b18bfea7bde38dcf08f7bcaff9f55593e55b7ad',  'REVOKED',    pg_temp.ts(-200,'09:00'), NULL, pg_temp.ts(0, '08:55')),
+  (pg_temp.cid('SRC-000101'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100a67db932b7c8d0efd3df4afa4920e10e1ef401858af50ac43ef19fd5d55703fb9bd3784331f44b28079a04264216585c57d6e0c5f9b187ae10d71f27bffb28f18ead2d7c03422825ebbd83d5bff9094d3d3e5c890a120b2973e69032efd468f55a4780f555c44de74a3e10fed8ae9af085437ee27ba06b8ed1f87cc3bccd4b6a87381099a7a943433d1412df9acf8529af860f22945945ab28c2212b08ffac571c29d67c957a0b1e27d5bd422da1a7d162b26c539194d0c3892b4ed3a3328681bf6e5da7d24a66db1804b2f08c7032caf93d37455753c6b83b2132e541d6dd8c799223cad6afc371188383463b4f94842d71776b57ac69ed04481d3fa51ac3010203010001','hex'),  '254853e3577a388683f80227239d022dd5b6bc73a5af9a10e3c7e05b03c5030b',  'REVOKED',    pg_temp.ts(-269,'09:40'), NULL, pg_temp.ts(-188,'10:00')),
+  (pg_temp.cid('SRC-000101'), 'K-02', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100a57f0d987412d4da3a1ce322f59f238907a05a3d13ce94f6fbb633c1cba976840e1d77e0904586e64d8165c36bfc35ca79112dae2f10dbad4e321ad0326374e4f4e4043c30d6f6406902a4e1897c10a02d19c593a7f8bcc37f513fd7f2467d0187842a829f4d2aaa4099aca8d0051304a4a51a905781afc9bc4ec8a330e56bd68d8f8a1e2cc183aef49018da803bc9047b23426fcd3ae3ccdd6af3843daf5ae2d9c5f69484a40b91b8f10217829be9db7664396761ff709365beea56a3bf37424d1b6b460dd52069aed7a9c37f0574ead3b98719b76658c739bba6b991c946c73100d7b0c344ece29b9bff0fd403818a992d80d1cc3d84b4bc6e64c7679ef2a10203010001','hex'),  '6428ffdecc3441d3aabec87c71b5b41b96a0f850062f21d1d946c41ff367ad9a',  'REVOKED',    pg_temp.ts(-188,'10:00'), NULL, pg_temp.ts(-52,'14:30')),
+  (pg_temp.cid('SRC-000101'), 'K-03', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100be6069fc2f5cd86d382211557994dcceb6367a13fdafeefbcc59ee15b053250875f354221ee249b6b3b3f5131ea6e65e71a6ba3e1985e54697d628915000dfbce9487d647c974bd28b852977f5895a1d3bc95aac8e264a060cec2def135bb7b8fbd78973b9a0a4656c02b7f215e2e82c848966b5f65406547d992e9a8aa6892f79a87adaf200190b5b0e72e70210ca0751dcfb81f37eb743c4f27a44b53e93a936461e447f3a0bb57732272505d1c017de71b561c53d8c0e459858c668ea63dac8bd173ca072ad5b6e0a1437bdac1538c89d45635197c30eb7c09571c7895411a7ca05bc1ff6b783340c17539f57a904c6a62a776c45f79a734c3e4de2e73f370203010001','hex'),  '147938234fd9103c75109fe3122691b80bd160ec43b1c93aa4c931c94140622b',  'ACTIVE',     pg_temp.ts(-52,'14:30'), NULL, NULL),
+  (pg_temp.cid('SRC-000102'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100c8e09a60203179bd2201a98ff4ee1a4c5696cb399b1be2353e0c8ec5b0bb49eb4280b021796ca06e0fa6eebae1b8e7740029565b37b9c1d4a14621931849a97bc0ced69caf142a3f54408fad941ba479c0ea11280ade7cdef3dd2e99777e71c308589d3733afcc575dfbccce540273f9b804549932fc35a9155485b373a199b4ec07153a756ceb5a0edeea237f0854e7a83c56f5688a2185466da19328c608b4f52f84907e45190634700c646f57785efe32c59d52a851328947e2e6ff420eef97c2e8d8f5977c7ee2dcfa60cf3fe77c41df76c708374aa31f767751870acc7b541b459ca56feff21b08af0b67e0edd866a8a60ac64404b9b322f2eaeb383a1b0203010001','hex'),  '4742588fce56d853d31355793a471339ddb4a65965acf3d2a90f44e4bf9fb99a',  'ACTIVE',     pg_temp.ts(-266,'14:55'), NULL, NULL),
+  (pg_temp.cid('SRC-000103'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100dc6034366a858799d684d2a88f663d7f9295361a24de7ff2fa6eed16f3cbd8e813a28a3e1bbb702393e6f8ff899fa7f94dfccc459572ce9350818effce6987a387c9d8de07cdf076d3844395cddd3a83569c3db8c860d7a4fed32213cf968d4d4b057b3b3bfb047820991b4407f8432a6804d6e7eafecd25aa503fbed640a16cbce933d0347b0aa2ea6171d703d969dacc0f58fdc8185f86ef84917722ba35dc5a6d61aae761f56d3f9cbe24ec5b42327cdb40ff06496170509dd792a60521cd5ad04554da3a75ad954d846cb94cda161587efbe2964ad4721acc7c886f983f2200662aa74fba4601fd347cc230fec94d14a160a64b8f027cc99df6c36b24a7f0203010001','hex'),  'cc3baf4b4fc79d56611825944d9bd26115f9d769bef6380726bbd904153e8897',  'ACTIVE',     pg_temp.ts(-299,'09:30'), NULL, NULL),
+  (pg_temp.cid('SRC-000104'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100a664211e42c23f843e3c054073d803676a479e9f014288382be51f809151b8550ec43789485da39adf21e4104622220e2ac893b1864eab9fb037f3b1e900f97fdb716a6e7e92022924f280067a919a31f8f27ea3b3f020704ca1e0684ab54409172468af5dbaa5ae37abd4f2faeb09f8bc2d0d6f42af518f890db0a7abf0ba8a0c8603cc828241f203108477c728013a6a72930c99e58e69b3d76d335760f0d5948e377f721529c917c7c408930a9070944577e22f55ebe7de7e1b2e33141567eca524f7ba131575a07ead7bb9a313e95acfd9f4e66611b66d18b1b18f2f122e5f61d9a67fb23143764f502b519808b9c8816970949222464e633981b05ea7010203010001','hex'),  'f60b2005c8475596751a7d98f538715abd943d428c99398b8d12347a453991d9',  'ACTIVE',     pg_temp.ts(-261,'11:00'), NULL, NULL),
+  (pg_temp.cid('SRC-000105'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100e0fb90ce4c37feeb28fecbe1ec72e4020ad9f0698516a57aa6f22906b520462db79b6d4368551a504e29b8212c1cc4dac9773f2df34dd883f885b659741913babbe0ee86ace42fb279354e1b5c99cb12dc0fd84b52007ff96025d22c252b962a7d781b509ddfcf57ef8382bdb2ce9230746d8d8def84bf75ec10a74d433b8ee942827ecc702459ad8ad0b19d6a50065d52625ee700584818f1a297a90ced2679a1a07802cad56a6303cc6e594e6c22b159bb8b1f7699496280b15bf06611c272cb1934b1affb00d74570718953695ff0c0dae6ff8b59d2d003dea4f2cb261f65631f8e9ea61ccd15bc1c4b18f79323f9c41a60e1400932a265993700f940ec750203010001','hex'),  'e3c078ac3423142d8dc1acca8867a41acb5879ff62f263f421dcc4580490397a',  'ACTIVE',     pg_temp.ts(-248,'09:15'), NULL, NULL),
+  (pg_temp.cid('SRC-000106'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100b60289ea7194a4989b6a14835fc0696f8c08be1e775ebe531aece47bbc2d781ae66c760d9888f2c73caf5268fdf0e28dd944219e11c234f827f9a4722f6522bda015946f9ebf5a808dab5a25feba17e6de34da6725b900df3f70c567110ff672296e664c274034779e3037770fc9298904367f23a14932b6c5e5a7c9bdce14f6c6c11ad98524a542d86eefd90ac9df253a482a1aa626fcd984d7e49742766d57f017366d91ec690eb46862ac8198108d707563b59ab415e40e1fe5c06f28f34171108d8b7556023b6e7218671ed1746a39df73272b35c9d46bb081cef606a2f9fcc222229a27259a95b21a97c5b6a3db64100d10ec88ccb95eae1b1bea5bcea30203010001','hex'), '6b7815106f1135f80ccffabdf9bdd683ef230d6a2e9b0dcd87bc67021cd2b334', 'ACTIVE',     pg_temp.ts(-235,'15:30'), NULL, NULL),
+  (pg_temp.cid('SRC-000107'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100cca8e9513e39d45864405d358194c0e9a84414f9469cafe11128d49449360ad422410359f9befaec5191e0a466e06f8829ec5dfeba32d9e3617477e377da48c6e4cebf57bab236e97b84f43491bc5d68a018d6389fb47c0dc9f05b467fce2a6fab9c7f6e45d04cf4c17bc77cd52985ccd5547b52cd25cae2153cf1a2f8c446af14c46b809845d581bc28240a3d55988b922ae9e4c5ec133dafcecdddf71658cdfc28a122ad3441f3fe31ec7ba0e909f19eea649c5027b6eedc28b5fb60c98c4811e63f52eb9915e8b690a6b5f95ed022cc4b64fc5e9f6f44337206af2af95e9191f149f6d0e380165f95e9e480f59851bd4f7980c13c70053438d24c05a1dc550203010001','hex'), '79838fff2703cfa9ee28e073201aeff004df99b5988d6144eaa6317bc1bebd0e', 'ACTIVE',     pg_temp.ts(-215,'11:20'), NULL, NULL),
+  (pg_temp.cid('SRC-000108'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100ef5867de6a9e88b4c659be1afcd8848660a6486e450f7d0946696dac9885cd44e0c9f786b7434ddb88d0cb8f38b2424e20c74e4f2397e91c4e788ed5849f0504b960be9e05b843b5ba967966a4fa1d653bf3a93ddc41374364e639ddfa96ca0e8ed52973745fec9272d5d82002eaf1ea14d2fe5182deddc94d57b2a8ea5757a2dabce34f8648771525c41fe051e1723ced1e848462eb76ba2c0994cf9b89f2598ad8c1b358480208db0492cf777de78ce58e624b11bd61bcb7b89e20bc7513afeeffd10bb0c665a058a56f0a1ae01c660fee27f27a23ac326a6103ce4fb6a4cbd1558ed1273c6f66fe51fd265f70837472d8497ae2bbbdd3ab70f1cc3201db3d0203010001','hex'), '2f0f0c3f0459a489dd6843a9c5da04a999f9af4d610700f0434e6f72f90374ce', 'ACTIVE',     pg_temp.ts(-171,'10:05'), NULL, NULL),
+  (pg_temp.cid('SRC-000150'), 'K-01', decode('30820122300d06092a864886f70d01010105000382010f003082010a0282010100c38c892ff1e757beb026cc3d070367f8661898e50f481f42aca3d5ce7459b3a7550d3cccef8559db5454926816a7d96cdcda4e41a1753b44cf75087fb6b15fe4ff753d718497ca2360ba8a2efd349c90f20269f5cff49664c6521f16f429bfab1d2652782a3de57545e8cb08cf9384d846b49f744188ba1cdb4863d5c58675e7e09dc51d9cc08a8f4793a3158289719dbad9f4562d0daf105829cc2c8ac6e99d4876a8dcbf136eb8b23fe253cfcdf887689e5b1970b28b556b17bfa4335d155b948f386a2cd42d3cabf5eeadd808b7facefbd0161b7abfc38ed29f44596a5568e1c933f1c7b9a98576cac7b471c8ae84a5134f2dcfbe05781bb609b96e51d76f0203010001','hex'), '0fb9d59b7ca836b4b704808532c071d3345d5f14939e552bf87bd50edc7ed404', 'REGISTERED', pg_temp.ts(-222,'13:20'), NULL, NULL);
 
 -- Lịch sử vòng đời thẻ (bất biến), suy ra từ dữ liệu thẻ ở trên
 INSERT INTO card_status_history (card_id, from_status, to_status, reason, actor_id, event_time)
@@ -477,7 +509,7 @@ INSERT INTO seed_tx (wcode, txcode, type, amount, status, ts, card, method, merc
   -- W-000109 Phạm Quốc Bảo
   ('W-000109','TX-20808','TOPUP',    600000,'APPROVED', pg_temp.ts(-25,'15:00'), NULL,         'Tiền mặt tại quầy', NULL, NULL, NULL, 'finance');
 
--- Chữ ký PLACEHOLDER cho các thanh toán có thẻ (không phải chữ ký ECDSA thật)
+-- Chữ ký PLACEHOLDER cho các thanh toán có thẻ (không phải chữ ký RSA thật)
 INSERT INTO signature_record (signature_id, card_id, key_id, operation, payload, payload_hash, signature,
                               verify_status, reject_reason, verified_at, transaction_id, verified_by, created_at)
 SELECT s.sig_id, c.card_id, k.key_id, 'PAYMENT',

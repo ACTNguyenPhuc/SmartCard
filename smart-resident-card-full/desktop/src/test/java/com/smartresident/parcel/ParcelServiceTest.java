@@ -344,7 +344,7 @@ class ParcelServiceTest {
         UUID cardId = UUID.randomUUID();
         UUID keyId = UUID.randomUUID();
         byte[] puk = "87654321".getBytes(StandardCharsets.US_ASCII);
-        card.personalize(cardId, keyId, "123456".toCharArray(), puk.clone());
+        com.smartresident.testsupport.CardTestSupport.personalizeWithPinChanged(card, cardId, keyId, "123456".toCharArray(), puk.clone());
         card.setCardState(Apdu.STATE_ACTIVE, puk.clone());
         TestCard tc = CardFixtures.registerCard(cardId, keyId, card.getPublicKey());
         ParcelRow p = receiveFor(tc.residentId(), "E2E-0001");

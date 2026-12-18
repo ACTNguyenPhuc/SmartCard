@@ -216,7 +216,7 @@ public class CardDetailPanel extends JPanel {
         CardDetail d = detail;
         if (d == null || d.publicKeyHex() == null) return;
         CardUi.showKey(this, "Public key thẻ " + d.cardNumber(),
-                (d.algorithm() == null ? "ECDSA" : d.algorithm()) + (d.keySizeBits() == null ? "" : " • " + d.keySizeBits() + " bit")
-                        + " • điểm không nén 04‖X‖Y", d.publicKeyHex(), d.fingerprint());
+                (d.algorithm() == null ? "RSA-2048-SHA256" : d.algorithm()) + (d.keySizeBits() == null ? "" : " • " + d.keySizeBits() + " bit")
+                        + " • modulus‖exponent", d.publicKeyHex(), d.fingerprint());
     }
 }

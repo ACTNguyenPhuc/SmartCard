@@ -13,6 +13,13 @@ import com.smartresident.ui.util.ScreenshotUtil;
 
 import javax.swing.*;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.UUID;
 
 /**
@@ -25,6 +32,7 @@ public final class App {
     private static MainFrame mainFrame;
 
     public static void main(String[] args) {
+        teeStderrToLogFile();
         String shotDir = null;
         boolean dark = false;
         for (int i = 0; i < args.length; i++) {
@@ -41,6 +49,30 @@ public final class App {
             if (dir != null) { screenshots(new File(dir)); return; }
             showLogin();
         });
+    }
+
+    /**
+     * Ghi thêm stderr (mã tham chiếu lỗi, stack trace) ra {@code ~/.smartresident/app.log} để tra lỗi khi chạy bằng
+     * javaw/double-click (không có console). Xoay vòng khi file quá 2 MB. Log không chứa PIN/PUK/mật khẩu.
+     */
+    private static void teeStderrToLogFile() {
+        try {
+            Path dir = Path.of(System.getProperty("user.home"), ".smartresident");
+            Files.createDirectories(dir);
+            Path f = dir.resolve("app.log");
+            if (Files.exists(f) && Files.size(f) > 2_000_000) Files.move(f, dir.resolve("app.log.1"), StandardCopyOption.REPLACE_EXISTING);
+            OutputStream file = new FileOutputStream(f.toFile(), true);
+            PrintStream orig = System.err;
+            OutputStream tee = new OutputStream() {
+                @Override public void write(int b) { orig.write(b); try { file.write(b); } catch (java.io.IOException ignored) { } }
+                @Override public void write(byte[] b, int off, int len) {
+                    orig.write(b, off, len);
+                    try { file.write(b, off, len); } catch (java.io.IOException ignored) { }
+                }
+                @Override public void flush() { orig.flush(); try { file.flush(); } catch (java.io.IOException ignored) { } }
+            };
+            System.setErr(new PrintStream(tee, true, StandardCharsets.UTF_8));
+        } catch (Exception | LinkageError ignored) { /* không có log file thì vẫn chạy */ }
     }
 
     /** Mở màn hình đăng nhập (lúc khởi động và sau khi đăng xuất). */

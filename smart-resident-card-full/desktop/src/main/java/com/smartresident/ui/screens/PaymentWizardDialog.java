@@ -213,7 +213,7 @@ final class PaymentWizardDialog extends FormDialog {
                     busy = false;
                     setOkEnabled(true);
                     backBtn.setEnabled(true);
-                    if (isDisplayable()) showError(e.userMessage());
+                    if (isDisplayable()) showError(CardUi.friendly(e));
                     else Toaster.error(owner, e.getMessage());
                 });
     }

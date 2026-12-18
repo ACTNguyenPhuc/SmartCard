@@ -4,7 +4,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.UUID;
 
-/** Kết quả GET_KEY_INFO: key_id, thuật toán (01 = ECDSA-P256-SHA256), kích thước khóa (bit), fingerprint SHA-256 của khóa công khai. */
+/** Kết quả GET_KEY_INFO: key_id, thuật toán (03 = RSA2048-PSS-SHA256), kích thước khóa (bit), fingerprint SHA-256 của khóa công khai. */
 public record KeyInfo(UUID keyId, int algorithm, int keySizeBits, byte[] fingerprint) {
 
     public String fingerprintHex() { return HexFormat.of().withUpperCase().formatHex(fingerprint); }

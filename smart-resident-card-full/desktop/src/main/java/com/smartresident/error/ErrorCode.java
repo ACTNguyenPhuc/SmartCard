@@ -11,6 +11,7 @@ public enum ErrorCode {
     APPLET_NOT_SUPPORTED("Thẻ không tương thích (không tìm thấy applet). Kiểm tra applet/phiên bản."),
     PIN_INVALID("PIN không đúng."),
     PIN_BLOCKED("PIN đã bị khóa. Cần quy trình mở khóa có thẩm quyền hoặc thay thẻ."),
+    PIN_CHANGE_REQUIRED("Thẻ đang dùng PIN mặc định. Cư dân phải đổi PIN trước khi đọc dữ liệu hoặc ký giao dịch."),
     CARD_BLOCKED("Thẻ đang bị khóa. Không thể thực hiện nghiệp vụ."),
     CARD_REVOKED("Thẻ đã bị thu hồi. Mọi nghiệp vụ bị từ chối."),
     SIGNATURE_INVALID("Chữ ký số không hợp lệ."),
@@ -32,6 +33,10 @@ public enum ErrorCode {
     INVALID_STATE("Trạng thái hiện tại không cho phép thao tác này."),
     CARD_ERROR("Lỗi giao tiếp với thẻ."),
     CARD_MISMATCH("Thẻ trong đầu đọc không khớp với dữ liệu hệ thống."),
+    PASSWORD_CHANGE_REQUIRED("Bạn đang dùng mật khẩu tạm. Hãy đổi mật khẩu trước khi tiếp tục."),
+    SEPARATION_OF_DUTIES("Vi phạm nguyên tắc phân tách trách nhiệm: người phê duyệt phải khác người yêu cầu."),
+    RECOVERY_EXPIRED("Yêu cầu khôi phục đã hết hạn."),
+    RECOVERY_KEYSTORE_ERROR("Không mở được kho khóa Recovery. Kiểm tra đường dẫn, mật khẩu và khóa tương ứng."),
     INTERNAL_ERROR("Đã xảy ra lỗi hệ thống. Vui lòng thử lại hoặc liên hệ quản trị (kèm mã tham chiếu).");
 
     private final String defaultMessage;

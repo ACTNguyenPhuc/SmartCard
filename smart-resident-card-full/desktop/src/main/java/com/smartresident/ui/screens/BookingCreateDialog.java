@@ -30,7 +30,7 @@ import java.util.UUID;
 /**
  * Tạo booking (FR-15, quyền BOOKING_MANAGE): chọn cư dân (tra cứu), tiện ích, ngày, giờ (kèm lịch trống từ
  * {@link BookingService#availability}) và số người. Khi cấu hình {@code booking.requires_pin} bật, dialog có bước xác thực thẻ
- * (đưa thẻ cư dân vào đầu đọc + nhập PIN) rồi truyền {@link CardAuthResult} cho service.
+ * (đưa thẻ cư dân vào đầu đọc + nhập PIN: PIN mở khóa riêng RSA trên thẻ, rồi thẻ ký challenge RSA-PSS) rồi truyền {@link CardAuthResult} cho service.
  */
 final class BookingCreateDialog extends FormDialog {
     private final BookingService svc;
@@ -52,7 +52,7 @@ final class BookingCreateDialog extends FormDialog {
     private FacilityRow lastFacility;
 
     BookingCreateDialog(Component parent, BookingService svc, boolean requiresAuth, UUID presetFacility, LocalDate presetDate) {
-        super(parent, "Tạo booking", "FR-15 • Đặt lịch tiện ích cho cư dân" + (requiresAuth ? " • Yêu cầu xác thực thẻ/PIN" : ""));
+        super(parent, "Tạo booking", "FR-15 • Đặt lịch tiện ích cho cư dân" + (requiresAuth ? " • Yêu cầu xác thực thẻ (PIN + RSA)" : ""));
         this.svc = svc;
         this.requiresAuth = requiresAuth;
         this.presetFacility = presetFacility;
@@ -138,7 +138,7 @@ final class BookingCreateDialog extends FormDialog {
             JPanel info = new JPanel();
             info.setOpaque(false);
             info.setLayout(new BoxLayout(info, BoxLayout.Y_AXIS));
-            Banner b = new Banner(Theme.Tone.WARNING, "Chính sách yêu cầu xác thực thẻ: cư dân đưa thẻ vào đầu đọc và nhập PIN. Thẻ phải đúng của cư dân đã chọn.", 420);
+            Banner b = new Banner(Theme.Tone.WARNING, "Chính sách yêu cầu xác thực thẻ: cư dân đưa thẻ vào đầu đọc và nhập PIN (PIN mở khóa riêng RSA trên thẻ, rồi thẻ ký challenge RSA-PSS để chứng minh thẻ thật). Thẻ phải đúng của cư dân đã chọn.", 420);
             b.setAlignmentX(Component.LEFT_ALIGNMENT);
             info.add(b);
             info.add(Box.createVerticalStrut(8));
@@ -259,7 +259,7 @@ final class BookingCreateDialog extends FormDialog {
         if (requiresAuth) pin.setText("");
         runAsync(() -> {
             CardAuthResult auth = null;
-            if (p != null) auth = new CardAuthFlow().authenticate(Operation.CARD_AUTH, p);   // xóa PIN sau dùng
+            if (p != null) auth = new CardAuthFlow().authenticateCard(p);   // PIN rồi RSA challenge-response; xóa PIN sau dùng
             return svc.create(in, auth);
         }, r -> result = r);
         return false;

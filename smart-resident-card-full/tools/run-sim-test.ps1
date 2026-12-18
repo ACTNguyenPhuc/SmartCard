@@ -1,13 +1,13 @@
 # Build applet, bat Java Card Simulator (jcsw.exe), nap CAP va chay bo kiem thu APDU (sim-test\apdutest\ApduTest.java).
-# Dung:  powershell -ExecutionPolicy Bypass -File tools\run-sim-test.ps1
-param([int]$Port = 9027, [string]$Jdk = "C:\Program Files\Java\jdk-21")
+# Dung:  powershell -ExecutionPolicy Bypass -File tools\run-sim-test.ps1 [-Api 3.0.5 -Target 3.0.5]   (hoac 3.2.0 / 3.2.0)
+param([int]$Port = 9027, [string]$Jdk = "C:\Program Files\Java\jdk-21", [string]$Api = "3.0.5", [string]$Target = "3.0.5")
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Full = Split-Path -Parent $Here
 $Sdk  = (Resolve-Path (Join-Path $Full "..\SDK")).Path
 $env:JAVA_HOME = $Jdk
 
-$o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here "build-applet.ps1") -Jdk $Jdk
+$o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here "build-applet.ps1") -Jdk $Jdk -Api $Api -Target $Target
 if ($LASTEXITCODE) { throw "Build that bai" }
 $o | ForEach-Object { Write-Host $_ }
 $Cap = ($o | Where-Object { $_ -like "@@CAP=*" } | Select-Object -First 1).Substring(6)

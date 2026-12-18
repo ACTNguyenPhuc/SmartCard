@@ -6,6 +6,7 @@ import com.smartresident.parcel.model.ParcelInput;
 import com.smartresident.parcel.model.ParcelRow;
 import com.smartresident.parcel.model.ReceiveResult;
 import com.smartresident.parcel.model.ResidentOption;
+import com.smartresident.parcel.service.ParcelPhotoService;
 import com.smartresident.parcel.service.ParcelService;
 import com.smartresident.ui.components.Banner;
 import com.smartresident.ui.components.Buttons;
@@ -40,6 +41,11 @@ final class ParcelReceivePanel extends JPanel {
     private final FormField trackingField, residentField, receivedField;
     private final JButton save = Buttons.primary("Lưu tiếp nhận", "box");
     private final JPanel feedback = new JPanel();
+    private final ParcelPhotoService photoSvc = new ParcelPhotoService();
+    private final ParcelPhotoView photoView = new ParcelPhotoView(232, 130);
+    private final JButton photoChoose = Buttons.secondary("Chọn ảnh…", "upload");
+    private final JButton photoClear = Buttons.text("Bỏ ảnh", "trash");
+    private byte[] photoBytes;
 
     ParcelReceivePanel(ParcelService svc, Consumer<ReceiveResult> onReceived) {
         this.svc = svc;
@@ -71,7 +77,7 @@ final class ParcelReceivePanel extends JPanel {
         feedback.setAlignmentX(Component.LEFT_ALIGNMENT);
         form.add(feedback);
         addFields(form, trackingField, new FormField("Đơn vị giao", courier), residentField, new FormField("Căn hộ", apartment),
-                new FormField("Người nhận trên nhãn", label), receivedField, new FormField("Ghi chú", note));
+                new FormField("Người nhận trên nhãn", label), receivedField, new FormField("Ghi chú", note), new FormField("Ảnh bưu phẩm", photoBox()));
         form.add(Box.createVerticalStrut(4));
         save.setAlignmentX(Component.LEFT_ALIGNMENT);
         form.add(save);
@@ -81,6 +87,43 @@ final class ParcelReceivePanel extends JPanel {
         resetForm();
         save.addActionListener(e -> submit());
         tracking.addActionListener(e -> submit());
+    }
+
+    private JComponent photoBox() {
+        JPanel p = new JPanel();
+        p.setOpaque(false);
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        photoView.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JPanel btns = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        btns.setOpaque(false);
+        btns.setAlignmentX(Component.LEFT_ALIGNMENT);
+        btns.add(photoChoose);
+        btns.add(photoClear);
+        photoClear.setVisible(false);
+        p.add(photoView);
+        p.add(Box.createVerticalStrut(8));
+        p.add(btns);
+        photoChoose.addActionListener(e -> {
+            try {
+                byte[] b = ParcelPhotoView.chooseFile(this);
+                if (b == null) return;
+                photoView.setImage(ParcelPhotoView.decode(b));   // kiểm tra đọc được ngay
+                photoBytes = b;
+                photoClear.setVisible(true);
+                photoChoose.setText("Đổi ảnh…");
+            } catch (AppException ex) {
+                Dialogs.error(this, ex);
+            }
+        });
+        photoClear.addActionListener(e -> clearPhoto());
+        return p;
+    }
+
+    private void clearPhoto() {
+        photoBytes = null;
+        photoView.setImage(null);
+        photoClear.setVisible(false);
+        photoChoose.setText("Chọn ảnh…");
     }
 
     private static void addFields(JPanel form, FormField... fields) {
@@ -106,6 +149,7 @@ final class ParcelReceivePanel extends JPanel {
         apartment.clear();
         label.setText("");
         note.setText("");
+        clearPhoto();
         receivedAt.setText(ParcelScreen.fmtFull(LocalDateTime.now()));
         trackingField.clearError();
         receivedField.clearError();
@@ -132,10 +176,20 @@ final class ParcelReceivePanel extends JPanel {
         UUID aid = a == null ? null : a.apartmentId();
         ParcelInput in = new ParcelInput(trk, courierName, rid, aid, label.getText().trim(), at, note.getText().trim());
         Buttons.busy(save, true, "Đang lưu…");
-        Async.run(() -> svc.receive(in), res -> {
+        final byte[] photo = photoBytes;
+        Async.run(() -> {
+            ReceiveResult rr = svc.receive(in);
+            String photoErr = null;
+            if (photo != null) {
+                try { photoSvc.save(rr.parcel().parcelId(), photo); } catch (AppException e) { photoErr = e.getMessage(); }
+            }
+            return new Object[]{rr, photoErr};
+        }, out -> {
+            ReceiveResult res = (ReceiveResult) out[0];
             Buttons.busy(save, false, null);
             resetForm();
             showFeedback(res);
+            if (out[1] != null) com.smartresident.ui.components.Toaster.warn(this, "Đã nhận bưu phẩm nhưng chưa lưu được ảnh: " + out[1]);
             onReceived.accept(res);
         }, (AppException e) -> {
             Buttons.busy(save, false, null);

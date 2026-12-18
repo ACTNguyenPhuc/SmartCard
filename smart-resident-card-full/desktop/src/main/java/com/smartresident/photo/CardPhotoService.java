@@ -1,5 +1,6 @@
 package com.smartresident.photo;
 
+import com.smartresident.cardauth.CardAuthFlow;
 import com.smartresident.audit.Audit;
 import com.smartresident.card.CardInfo;
 import com.smartresident.card.CardManager;
@@ -7,6 +8,7 @@ import com.smartresident.card.CardService;
 import com.smartresident.card.PhotoCardInfo;
 import com.smartresident.cards.model.CardRecord;
 import com.smartresident.cards.repo.CardRepository;
+import com.smartresident.cards.service.CardBackupSync;
 import com.smartresident.db.Db;
 import com.smartresident.error.AppException;
 import com.smartresident.error.ErrorCode;
@@ -30,8 +32,20 @@ import java.util.function.Supplier;
  */
 public class CardPhotoService {
 
-    /** Kết quả đồng bộ. {@code written} false = thẻ đã có đúng ảnh này nên không ghi lại. */
-    public record SyncResult(String cardNumber, boolean written, int photoBytes, int cardFreeBytes, int chunks) {}
+    /**
+     * Kết quả đồng bộ. {@code written} false = thẻ đã có đúng ảnh này nên không ghi lại. {@code backupSaved}: bản sao lưu bản mã của
+     * ảnh ở backend đã được làm mới cho khớp thẻ; nếu false thì {@code warnings} nói rõ lý do (việc ghi thẻ vẫn thành công).
+     */
+    public record SyncResult(String cardNumber, boolean written, int photoBytes, int cardFreeBytes, int chunks,
+                             boolean backupSaved, java.util.List<String> warnings) {
+        public SyncResult {
+            warnings = warnings == null ? java.util.List.of() : java.util.List.copyOf(warnings);
+        }
+
+        public SyncResult(String cardNumber, boolean written, int photoBytes, int cardFreeBytes, int chunks) {
+            this(cardNumber, written, photoBytes, cardFreeBytes, chunks, true, java.util.List.of());
+        }
+    }
 
     /** Kết quả kiểm tra thẻ trong đầu đọc trước khi ghi ảnh. */
     public record CardCheck(String cardNumber, UUID cardId, int pinTriesLeft, PhotoCardInfo photo) {}
@@ -60,7 +74,7 @@ public class CardPhotoService {
         CardService svc = cards.get();
         CardInfo info = svc.getCardInfo();
         CardRecord rec = ownCard(residentId, info);
-        if (pin != null) svc.verifyPin(pin);
+        if (pin != null) CardAuthFlow.verifyPinThenCardAuth(svc, pin);
 
         PhotoCardInfo before = svc.getPhotoInfo();
         boolean same = before.hasPhoto() && Arrays.equals(before.tag(), PhotoCodec.tagOf(photo.cardData()));
@@ -83,7 +97,9 @@ public class CardPhotoService {
             if (!marked) d.put("note", "Ảnh đã đổi trong lúc ghi; cần ghi lại");
             Audit.logCritical(c, "CARD_PHOTO_WRITE", "CARD", rec.cardNumber(), Audit.SUCCESS, d);
         });
-        return new SyncResult(rec.cardNumber(), written, photo.cardData().length, done.freeMemory(), chunks);
+        String warn = CardBackupSync.refreshQuietly(svc, rec.cardId(), com.smartresident.card.Apdu.OBJ_PHOTO, "ảnh");
+        return new SyncResult(rec.cardNumber(), written, photo.cardData().length, done.freeMemory(), chunks, warn == null,
+                warn == null ? java.util.List.of() : java.util.List.of(warn));
     }
 
     /**
@@ -119,7 +135,10 @@ public class CardPhotoService {
         return cards.get().getPhotoInfo();
     }
 
-    /** Đọc ảnh JPEG 64×64 đang lưu trên thẻ (không cần PIN). NOT_FOUND nếu thẻ chưa có ảnh. */
+    /**
+     * Đọc ảnh JPEG 64×64 đang lưu trên thẻ: thẻ giải mã từng khối bằng DEK nên CẦN PIN đã xác thực và đã đổi PIN mặc định
+     * (lỗi PIN_CHANGE_REQUIRED / INVALID_STATE nếu chưa). NOT_FOUND nếu thẻ chưa có ảnh.
+     */
     public byte[] readCardPhoto() {
         Guard.require(Permission.CARD_READ);
         return cards.get().readPhoto();
@@ -131,10 +150,15 @@ public class CardPhotoService {
         CardService svc = cards.get();
         CardInfo info = svc.getCardInfo();
         CardRecord rec = ownCard(residentId, info);
-        if (pin != null) svc.verifyPin(pin);
+        if (pin != null) CardAuthFlow.verifyPinThenCardAuth(svc, pin);
         svc.deletePhoto();
         Db.txVoid(c -> {
             photos.clearSynced(c, residentId);
+            // bản sao lưu bản mã của ảnh không còn khớp thẻ: xóa để khôi phục thẻ không "hồi sinh" ảnh đã gỡ
+            try (java.sql.PreparedStatement ps = c.prepareStatement("DELETE FROM card_data_backup WHERE card_id = ? AND obj_type = 2")) {
+                ps.setObject(1, rec.cardId());
+                ps.executeUpdate();
+            }
             Audit.logCritical(c, "CARD_PHOTO_CLEAR", "CARD", rec.cardNumber(), Audit.SUCCESS, Map.of());
         });
     }

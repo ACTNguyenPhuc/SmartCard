@@ -35,7 +35,7 @@ final class ResidentDetailPanel extends JPanel {
     private final JPanel badgeHolder = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
     private final JButton editBtn, statusBtn, issueBtn;
     private final ResidentPhotoPanel photoPanel;
-    private final boolean canIssue;
+    private final boolean canIssue, canUpdate;
     private final JPanel issueBanner;
     private ResidentDetail current;
     private int seq;
@@ -50,6 +50,7 @@ final class ResidentDetailPanel extends JPanel {
                         Consumer<ResidentDetail> onStatus, Consumer<ResidentDetail> onIssue, Runnable onClose) {
         super(new BorderLayout());
         this.service = service;
+        this.canUpdate = canUpdate;
         this.onEdit = onEdit;
         this.onStatus = onStatus;
         this.onIssue = onIssue;
@@ -199,6 +200,17 @@ final class ResidentDetailPanel extends JPanel {
         content.add(kv("Quan hệ", relationLabel(r.relation())));
         content.add(Box.createVerticalStrut(4));
         content.add(kv("Cập nhật", dateTime(r.updatedAt())));
+        if (canUpdate && d.currentCard() != null) {
+            // thông tin cư dân cũng được lưu (mã hóa AES) trên thẻ; nút này ghi/cập nhật khi hồ sơ đổi
+            content.add(Box.createVerticalStrut(10));
+            JButton infoBtn = Buttons.secondary("Ghi thông tin lên thẻ", "microchip");
+            infoBtn.setToolTipText("Mã hóa AES-128 bằng khóa dẫn xuất từ PIN và lưu thông tin cư dân trên thẻ");
+            infoBtn.addActionListener(e -> {
+                infoBtn.setEnabled(false);
+                InfoCardSync.run(this, r.id(), r.fullName(), () -> infoBtn.setEnabled(true));
+            });
+            content.add(left(infoBtn));
+        }
 
         content.add(Box.createVerticalStrut(16));
         content.add(divider());

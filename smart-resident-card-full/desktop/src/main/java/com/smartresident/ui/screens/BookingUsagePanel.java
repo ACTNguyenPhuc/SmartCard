@@ -25,7 +25,7 @@ final class BookingUsagePanel extends JPanel {
     private final PaymentUi.DateField to = new PaymentUi.DateField();
     private final JCheckBox openOnly = new JCheckBox("Chỉ đang sử dụng");
     private final JCheckBox overrideOnly = new JCheckBox("Chỉ override");
-    private final DataTable table = new DataTable("Cư dân", "Tiện ích", "Booking", "Vào lúc", "Ra lúc", "Thời lượng", "Override", "Thẻ");
+    private final DataTable table = new DataTable("Cư dân", "Tiện ích", "Booking", "Vào lúc", "Ra lúc", "Thời lượng", "Override", "Thẻ", "Phí");
     private final PaginationBar pager = new PaginationBar().unit("lượt");
     private final StateView state;
     private int seq;
@@ -60,7 +60,7 @@ final class BookingUsagePanel extends JPanel {
         north.add(rr, BorderLayout.EAST);
         add(north, BorderLayout.NORTH);
 
-        table.columnWidths(130, 110, 80, 90, 90, 90, 90, 100);
+        table.columnWidths(130, 110, 80, 90, 90, 90, 90, 100, 100);
         table.setEmptyText("Không có lượt sử dụng");
         JPanel center = new JPanel(new BorderLayout(0, 8));
         center.setOpaque(false);
@@ -91,7 +91,8 @@ final class BookingUsagePanel extends JPanel {
             for (UsageRow u : p.items()) {
                 rows.add(new Object[]{u.residentName(), u.facilityName(), u.bookingCode() == null ? "Walk-in" : u.bookingCode(),
                         PaymentUi.dateTime(u.checkIn()), u.checkOut() == null ? "Đang dùng" : PaymentUi.dateTime(u.checkOut()),
-                        PaymentUi.duration(u.minutes()), u.override() ? "OVERRIDE" : "—", PaymentUi.orDash(u.cardNumber())});
+                        PaymentUi.duration(u.minutes()), u.override() ? "OVERRIDE" : "—", PaymentUi.orDash(u.cardNumber()),
+                        u.charged() ? com.smartresident.wallet.model.Money.format(u.feeCharged()) : "—"});
             }
             pager.update(p.page(), p.pageSize(), p.total());
             if (p.total() == 0) { state.showEmpty("clock-rotate-left", "Không có lượt sử dụng phù hợp bộ lọc.", null, null); return; }

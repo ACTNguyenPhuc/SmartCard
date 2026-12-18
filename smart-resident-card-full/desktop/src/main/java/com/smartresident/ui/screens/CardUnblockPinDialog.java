@@ -53,14 +53,14 @@ final class CardUnblockPinDialog extends FormDialog {
         verified.setAlignmentX(Component.LEFT_ALIGNMENT);
         p.add(verified);
         p.add(Box.createVerticalStrut(12));
-        puk = pw("8 chữ số");
+        puk = pw("8–16 chữ số");
         pinNew = pw("6–8 chữ số");
         pinConfirm = pw("Nhập lại PIN mới");
         reason = new JTextField();
         reason.putClientProperty("JTextField.placeholderText", "Cư dân quên PIN, đã xuất trình CCCD");
         reason.setPreferredSize(new Dimension(400, Theme.CONTROL_HEIGHT));
         fPuk = new FormField("Mã xác thực quản trị (PUK)", puk);
-        fNew = new FormField("PIN mới", pinNew).setHelper("Chính sách: 6–8 chữ số, không dùng dãy lặp hoặc liên tiếp.");
+        fNew = new FormField("PIN mới", pinNew).setHelper("Chính sách: 6–8 chữ số, không dãy lặp/liên tiếp, không trùng PIN mặc định.");
         fConfirm = new FormField("Nhập lại PIN mới", pinConfirm);
         fReason = new FormField("Lý do mở khóa", reason);
         for (FormField f : new FormField[]{fPuk, fNew, fConfirm, fReason}) {
@@ -85,9 +85,14 @@ final class CardUnblockPinDialog extends FormDialog {
         char[] a = puk.getPassword(), b = pinNew.getPassword(), c = pinConfirm.getPassword();
         try {
             boolean ok = true;
-            if (!CardUi.allDigits(a, 8, 8)) { fPuk.setError("PUK gồm đúng 8 chữ số"); ok = false; }
             try {
-                PinPolicy.validate(b);
+                PinPolicy.validatePuk(a);
+            } catch (AppException e) {
+                fPuk.setError(e.getMessage());
+                ok = false;
+            }
+            try {
+                PinPolicy.validateNewPin(b);   // 6–8 chữ số, không dãy yếu và KHÔNG được trùng PIN mặc định
             } catch (AppException e) {
                 fNew.setError(e.getMessage());
                 ok = false;

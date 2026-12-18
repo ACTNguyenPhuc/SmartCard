@@ -112,9 +112,10 @@ class CanonicalPayloadTest {
         assertEquals(4, Operation.PARCEL_HANDOVER.code());
         assertEquals(5, Operation.FACILITY_CHECKIN.code());
         assertEquals(6, Operation.FACILITY_CHECKOUT.code());
+        assertEquals(7, Operation.TOPUP.code());
         assertArrayEquals(new byte[] {0, 5}, Operation.FACILITY_CHECKIN.bytes());
         assertEquals(Operation.FACILITY_CHECKOUT, Operation.fromBytes(new byte[] {0, 6}));
-        assertThrows(AppException.class, () -> Operation.fromCode(7));
+        assertThrows(AppException.class, () -> Operation.fromCode(8));
     }
 
     @Test

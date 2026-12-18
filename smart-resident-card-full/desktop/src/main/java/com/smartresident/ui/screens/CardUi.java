@@ -91,6 +91,33 @@ final class CardUi {
 
     static void wipe(byte[] a) { if (a != null) Arrays.fill(a, (byte) 0); }
 
+    /** Kiểu tab gạch chân chung (giống UserScreen/SettingsScreen). */
+    static void styleTabs(JTabbedPane tabs) {
+        tabs.putClientProperty("JTabbedPane.tabType", "underlined");
+        tabs.putClientProperty("JTabbedPane.tabHeight", 40);
+        tabs.putClientProperty("JTabbedPane.tabInsets", new Insets(0, 16, 0, 16));
+        tabs.putClientProperty("JTabbedPane.tabAreaInsets", new Insets(0, 0, 0, 0));
+        tabs.putClientProperty("JTabbedPane.minimumTabWidth", 60);
+        tabs.putClientProperty("FlatLaf.style", "underlineColor:" + Theme.hex(Theme.PRIMARY) + ";selectedForeground:" + Theme.hex(Theme.PRIMARY)
+                + ";hoverColor:" + Theme.hex(Theme.HOVER_BG) + ";tabSelectionHeight:2");
+        tabs.setFont(Theme.FONT_LABEL.deriveFont(Font.PLAIN, 14f));
+        tabs.setBackground(Theme.BG);
+    }
+
+    /**
+     * Thông báo thân thiện cho các lỗi thẻ hay gặp khi ký/đọc dữ liệu; lỗi khác giữ nguyên thông điệp của service.
+     * PIN_CHANGE_REQUIRED: thẻ còn PIN mặc định công khai nên applet chặn ký giao dịch/đọc dữ liệu.
+     */
+    static String friendly(com.smartresident.error.AppException e) {
+        return switch (e.code()) {
+            case PIN_CHANGE_REQUIRED -> "Cư dân chưa đổi PIN mặc định. Thẻ chỉ được dùng cho giao dịch (thanh toán, nạp ví, bàn giao, "
+                    + "check-in) sau khi cư dân đăng nhập tài khoản của mình và đổi PIN ở mục \"Thẻ của tôi\".";
+            case PIN_INVALID -> "PIN không đúng" + (e.retriesLeft() >= 0 ? ". Còn " + e.retriesLeft() + " lần thử trước khi PIN bị khóa." : ".");
+            case PIN_BLOCKED -> "PIN đã bị khóa. Cần quản trị viên mở khóa bằng PUK hoặc thay thẻ.";
+            default -> e.userMessage();
+        };
+    }
+
     /** Cửa sổ chứa component (hoặc null). */
     static Window windowOf(Component c) { return c == null ? null : SwingUtilities.getWindowAncestor(c); }
 
@@ -102,7 +129,7 @@ final class CardUi {
         JPanel p = new JPanel();
         p.setOpaque(false);
         p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
-        p.add(fieldLabel("Public key (hex, 65 byte)"));
+        p.add(fieldLabel("Public key (hex, " + ((hex.replaceAll("[^0-9A-Fa-f]", "").length() + 1) / 2) + " byte)"));
         p.add(textBox(hex, 4));
         p.add(fieldLabel("Fingerprint SHA-256 của public key"));
         p.add(textBox(fingerprint == null ? "—" : fingerprint, 2));

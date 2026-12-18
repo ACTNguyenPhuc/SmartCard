@@ -57,7 +57,7 @@ public class UserFormDialog extends UserDialogBase {
                 mode == Mode.CREATE ? "FR-24 • Tài khoản nhân viên" : "FR-24 • " + existing.username(), 640);
         this.mode = mode;
         this.svc = svc;
-        this.roles = roles;
+        this.roles = assignable(roles);
         this.existing = existing;
         this.onSaved = onSaved;
         setOkText(mode == Mode.CREATE ? "Tạo tài khoản" : "Lưu");
@@ -193,9 +193,18 @@ public class UserFormDialog extends UserDialogBase {
         };
     }
 
-    /** "RECEPTION" -> "Reception". */
+    /**
+     * Vai trò gán được cho nhân viên: RESIDENT không nằm trong danh sách (tài khoản RESIDENT do hệ thống tạo khi cấp thẻ cho
+     * cư dân, service từ chối gán/tạo thủ công). RESIDENT chỉ hiện ở dạng chỉ đọc trong danh sách người dùng.
+     */
+    static List<RoleInfo> assignable(List<RoleInfo> roles) {
+        return roles.stream().filter(r -> !"RESIDENT".equals(r.roleCode())).toList();
+    }
+
+    /** "RECEPTION" -> "Reception"; RESIDENT -> "Resident (cư dân)". */
     static String roleLabel(String code) {
         if (code == null || code.isEmpty()) return "—";
+        if ("RESIDENT".equals(code)) return "Resident (cư dân)";
         return code.charAt(0) + code.substring(1).toLowerCase();
     }
 
@@ -214,7 +223,7 @@ public class UserFormDialog extends UserDialogBase {
         public RoleDialog(Component parent, UserService svc, List<RoleInfo> roles, UserRecord user, Consumer<UserRecord> onSaved) {
             super(parent, "Đổi vai trò", "FR-24 • " + user.username() + " • " + user.fullName(), 520);
             this.svc = svc;
-            this.roles = roles;
+            this.roles = assignable(roles);
             this.user = user;
             this.onSaved = onSaved;
             setOkText("Đổi vai trò");

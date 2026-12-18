@@ -64,7 +64,7 @@ public class CardQueryService {
             KeyRecord key = repo.currentKey(c, cardId);
             String pubHex = null, pubShort = null, fp = null;
             if (key != null) {
-                byte[] raw = PublicKeys.spkiToRawPoint(key.publicKey());
+                byte[] raw = PublicKeys.spkiToRaw(key.publicKey());
                 pubHex = PublicKeys.format(raw);
                 pubShort = PublicKeys.format(java.util.Arrays.copyOf(raw, 3)) + " …";
                 fp = PublicKeys.format(PublicKeys.parseHex(key.fingerprint()));

@@ -9,6 +9,7 @@ import static com.smartresident.security.Role.*;
  * Danh mục quyền (permission.permission_code) và ma trận role -> permission (đặc tả 3.2).
  * Đây là NGUỒN SỰ THẬT duy nhất; database/seed.sql phải seed đúng bảng này.
  * Kiểm tra quyền thật ở service layer: Guard.require(Permission.X). UI chỉ ẩn/hiện nút.
+ * Lưu ý: CARD_SELF chỉ thuộc RESIDENT (ADMIN không có) - cư dân chỉ thao tác trên thẻ của chính mình.
  */
 public enum Permission {
     // --- Quản trị ---
@@ -33,6 +34,13 @@ public enum Permission {
     CARD_BLOCK("Khóa thẻ", ADMIN, MANAGER, SECURITY),
     CARD_REVOKE("Thu hồi thẻ", ADMIN, MANAGER, SECURITY),
     CARD_UNBLOCK("Mở khóa PIN", ADMIN),
+    CARD_SELF("Cư dân tự xem thẻ của mình / đổi PIN", RESIDENT),
+
+    // --- Khôi phục khóa khi mất thẻ (docs/KEY_MANAGEMENT.md mục 5, 6) ---
+    RECOVERY_REQUEST("Tạo yêu cầu khôi phục thẻ (kèm xác minh danh tính)", ADMIN, MANAGER, RECEPTION),
+    RECOVERY_APPROVE("Phê duyệt / từ chối yêu cầu khôi phục", ADMIN),
+    RECOVERY_EXECUTE("Thực hiện khôi phục Master Key sang thẻ mới", ADMIN),
+    RECOVERY_KEY_MANAGE("Quản lý vòng đời khóa Recovery", ADMIN),
 
     // --- Tiện ích ---
     FACILITY_VIEW("Xem tiện ích / booking", ADMIN, MANAGER, SECURITY, FACILITY),

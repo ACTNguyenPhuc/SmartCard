@@ -9,6 +9,7 @@ import com.smartresident.testsupport.PgTestSupport;
 import com.smartresident.wallet.model.PaymentRequest;
 import com.smartresident.wallet.model.PaymentResult;
 import com.smartresident.wallet.model.Reconciliation;
+import com.smartresident.wallet.model.TopupRequest;
 import com.smartresident.wallet.model.TopupResult;
 import com.smartresident.wallet.model.TransactionFilter;
 import com.smartresident.wallet.model.TransactionRow;
@@ -53,7 +54,13 @@ class WalletPaymentTest {
     void clearHook() { PaymentService.setFaultHook(null); }
 
     private TopupResult topup(long amount) {
-        return topups.topup(wallet.walletId(), BigDecimal.valueOf(amount), null, TopupService.newIdempotencyKey());
+        return topup(BigDecimal.valueOf(amount), null, TopupService.newIdempotencyKey());
+    }
+
+    /** Nạp tiền theo luồng mới: yêu cầu -> thẻ (khóa test) ký -> xác minh -> ghi sổ. */
+    private TopupResult topup(BigDecimal amount, String method, String key) {
+        TopupRequest r = topups.createTopupRequest(wallet.walletId(), amount, method, key);
+        return topups.confirmTopup(r, r.payloadToSign(), CardFixtures.sign(card.keyPair(), r.payloadToSign()));
     }
 
     private BigDecimal balance() { return wallets.get(wallet.walletId()).balance(); }
@@ -88,19 +95,19 @@ class WalletPaymentTest {
 
     @Test
     void topupRulesAndIdempotency() {
-        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topups.topup(wallet.walletId(), BigDecimal.ZERO, null, "k0")).code());
-        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topups.topup(wallet.walletId(), new BigDecimal("-5"), null, "k0")).code());
-        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topups.topup(wallet.walletId(), new BigDecimal("10.5"), null, "k0")).code());
-        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topups.topup(wallet.walletId(), new BigDecimal("999999999"), null, "k0")).code());
-        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topups.topup(wallet.walletId(), BigDecimal.TEN, null, " ")).code());
-        TopupResult a = topups.topup(wallet.walletId(), new BigDecimal("200000"), "Tiền mặt tại quầy", "dup-key");
-        TopupResult b = topups.topup(wallet.walletId(), new BigDecimal("200000"), "Tiền mặt tại quầy", "dup-key");
+        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topup(BigDecimal.ZERO, null, "k0")).code());
+        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topup(new BigDecimal("-5"), null, "k0")).code());
+        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topup(new BigDecimal("10.5"), null, "k0")).code());
+        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topup(new BigDecimal("999999999"), null, "k0")).code());
+        assertEquals(ErrorCode.VALIDATION_ERROR, fails(() -> topup(BigDecimal.TEN, null, " ")).code());
+        TopupResult a = topup(new BigDecimal("200000"), "Tiền mặt tại quầy", "dup-key");
+        TopupResult b = topup(new BigDecimal("200000"), "Tiền mặt tại quầy", "dup-key");
         assertFalse(a.duplicate());
         assertTrue(b.duplicate());
         assertEquals(a.transaction().txCode(), b.transaction().txCode());
         assertEquals(0, new BigDecimal("700000").compareTo(balance()));
         assertEquals(1, ledgerRows("idempotency_key='dup-key'"));
-        assertEquals(ErrorCode.CONFLICT, fails(() -> topups.topup(wallet.walletId(), new BigDecimal("1"), null, "dup-key")).code());
+        assertEquals(ErrorCode.CONFLICT, fails(() -> topup(new BigDecimal("1"), null, "dup-key")).code());
         assertTrue(a.receipt().toText().contains(a.transaction().txCode()));
         wallets.setStatus(wallet.walletId(), "SUSPENDED");
         assertEquals(ErrorCode.INVALID_STATE, fails(() -> topup(1000)).code());

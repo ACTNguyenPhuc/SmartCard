@@ -8,11 +8,13 @@ import com.smartresident.parcel.model.ParcelDetail;
 import com.smartresident.parcel.model.ParcelFilter;
 import com.smartresident.parcel.model.ParcelRow;
 import com.smartresident.parcel.model.ReceiveResult;
+import com.smartresident.parcel.service.ParcelPhotoService;
 import com.smartresident.parcel.service.ParcelService;
 import com.smartresident.security.Guard;
 import com.smartresident.security.Permission;
 import com.smartresident.ui.components.Buttons;
 import com.smartresident.ui.components.DataTable;
+import com.smartresident.ui.components.KpiCard;
 import com.smartresident.ui.components.Dialogs;
 import com.smartresident.ui.components.PaginationBar;
 import com.smartresident.ui.components.Panels;
@@ -48,11 +50,16 @@ public class ParcelScreen extends ScreenPanel {
     private static final String ALL = "Tất cả", PENDING = "Chờ xử lý";
 
     private final ParcelService svc = new ParcelService();
+    private final ParcelPhotoService photoSvc = new ParcelPhotoService();
 
     private final SearchBar search = new SearchBar("Tìm kiếm", "Mã vận đơn, người nhận, căn hộ…");
     private final JComboBox<String> statusFilter;
     private final DataTable table = new DataTable("Mã BP", "Mã vận đơn", "Đơn vị", "Người nhận", "Căn hộ", "Nhận lúc", "Trạng thái", "Thao tác");
     private final StateView state = new StateView(table);
+    private final KpiCard kpiTotal = new KpiCard("Tổng bưu phẩm", "—", "box", Theme.PRIMARY);
+    private final KpiCard kpiReceived = new KpiCard("Chờ bàn giao", "—", "box-open", Theme.WARNING);
+    private final KpiCard kpiReview = new KpiCard("Cần xử lý", "—", "triangle-exclamation", Theme.DANGER);
+    private final KpiCard kpiDelivered = new KpiCard("Đã bàn giao", "—", "circle-check", Theme.SUCCESS);
     private final PaginationBar pager = new PaginationBar().unit("bưu phẩm");
     private final JTabbedPane tabs = new JTabbedPane();
     private ParcelReceivePanel receivePanel;
@@ -75,13 +82,23 @@ public class ParcelScreen extends ScreenPanel {
         statusFilter.setPreferredSize(new Dimension(200, Theme.CONTROL_HEIGHT));
         search.onSearch(q -> { page = 1; reload(); });
         search.onFilterChange(() -> { page = 1; reload(); });
-        add(search, BorderLayout.NORTH);
+        JPanel kpis = new JPanel(new GridLayout(1, 4, Theme.SP_L, 0));
+        kpis.setOpaque(false);
+        kpis.add(clickable(kpiTotal, ALL));
+        kpis.add(clickable(kpiReceived, "RECEIVED"));
+        kpis.add(clickable(kpiReview, "NEEDS_REVIEW"));
+        kpis.add(clickable(kpiDelivered, "DELIVERED"));
+        JPanel north = new JPanel(new BorderLayout(0, Theme.SP_L));
+        north.setOpaque(false);
+        north.add(kpis, BorderLayout.NORTH);
+        north.add(search, BorderLayout.CENTER);
+        add(north, BorderLayout.NORTH);
 
         // ---- bảng ----
-        table.statusColumns(6).columnWidths(76, 108, 66, 118, 66, 88, 132, 80)
+        table.statusColumns(6).columnWidths(80, 118, 70, 160, 76, 88, 132, 80)
                 .actionColumn(7, this::actionsFor, this::onAction);
         table.setEmptyText("Không có bưu phẩm");
-        minWidths(table, 74, 100, 56, 80, 60, 84, 130, 74);
+        minWidths(table, 74, 100, 60, 130, 64, 84, 130, 74);
         table.onSelect(this::onRowSelected);
         JPanel left = new JPanel(new BorderLayout(0, Theme.SP_L));
         left.setOpaque(false);
@@ -140,7 +157,31 @@ public class ParcelScreen extends ScreenPanel {
 
     // ================================================================== nạp danh sách
 
+    private record Stats(int total, int received, int review, int delivered) {}
+
+    private int count(String status) { return svc.search(new ParcelFilter(status, null, null, null), 1, 1).total(); }
+
+    private void loadStats() {
+        Async.run(() -> new Stats(count(null), count("RECEIVED"), count("NEEDS_REVIEW"), count("DELIVERED")), st -> {
+            kpiTotal.setValue(String.valueOf(st.total()));
+            kpiReceived.setValue(String.valueOf(st.received()));
+            kpiReview.setValue(String.valueOf(st.review()));
+            kpiDelivered.setValue(String.valueOf(st.delivered()));
+        }, e -> { /* KPI chỉ mang tính tham khảo */ });
+    }
+
+    /** Thẻ KPI bấm được: đặt bộ lọc trạng thái tương ứng. */
+    private JComponent clickable(KpiCard c, String status) {
+        c.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        c.setToolTipText("Bấm để lọc nhanh");
+        c.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) { statusFilter.setSelectedItem(status); }
+        });
+        return c;
+    }
+
     private void reload() {
+        loadStats();
         final int my = ++loadSeq;
         state.showLoading("Đang tải danh sách bưu phẩm…");
         final int pg = page;
@@ -170,6 +211,8 @@ public class ParcelScreen extends ScreenPanel {
         suppressSelect = true;
         try {
             table.setRows(toRows(rows));
+            ResidentTableStyle.apply(table.table(), ResidentTableStyle.Kind.CODE, null, ResidentTableStyle.Kind.CHIP,
+                    ResidentTableStyle.Kind.NAME, ResidentTableStyle.Kind.CHIP);
             int sel = -1;
             for (int i = 0; i < rows.size(); i++) if (rows.get(i).parcelId().equals(selectedId)) sel = i;
             if (sel >= 0) table.table().setRowSelectionInterval(table.table().convertRowIndexToView(sel), table.table().convertRowIndexToView(sel));
@@ -246,6 +289,8 @@ public class ParcelScreen extends ScreenPanel {
         put(detailBody, head, 4);
         put(detailBody, Theme.label(p.trackingCode() + (p.courier() == null ? "" : " • " + p.courier()), Theme.FONT_BODY, Theme.TEXT_SECONDARY), 12);
 
+        put(detailBody, photoSection(p), 10);
+
         String who = p.residentName() != null ? p.residentName() + " (" + p.residentCode() + ")" : p.recipientName();
         put(detailBody, kv("Cư dân nhận", who == null ? "Chưa xác định" : who), 8);
         put(detailBody, kv("Căn hộ", p.apartmentCode() == null ? "—" : p.apartmentCode()
@@ -297,6 +342,57 @@ public class ParcelScreen extends ScreenPanel {
         detailBody.revalidate();
         detailBody.repaint();
         detailState.showContent();
+    }
+
+    /** Ảnh bưu phẩm: xem (bấm để phóng to) và, nếu có quyền tiếp nhận, thêm / đổi / xóa. */
+    private JComponent photoSection(ParcelRow p) {
+        ParcelPhotoView view = new ParcelPhotoView(280, 150);
+        JButton choose = Buttons.secondary("Thêm ảnh", "upload");
+        JButton remove = Buttons.text("Xóa ảnh", "trash");
+        remove.setVisible(false);
+        Runnable[] busy = {null};
+        Async.run(() -> photoSvc.get(p.parcelId()), ph -> {
+            if (ph == null) return;
+            view.setImage(ParcelPhotoView.decode(ph.data()));
+            choose.setText("Đổi ảnh");
+            remove.setVisible(Guard.can(Permission.PARCEL_CREATE));
+        }, e -> { /* không có ảnh / lỗi tải ảnh không chặn chi tiết */ });
+        choose.addActionListener(ev -> {
+            byte[] b;
+            try { b = ParcelPhotoView.chooseFile(this); } catch (AppException ex) { Dialogs.error(this, ex); return; }
+            if (b == null) return;
+            choose.setEnabled(false);
+            Async.run(() -> photoSvc.save(p.parcelId(), b), ph -> {
+                choose.setEnabled(true);
+                view.setImage(ParcelPhotoView.decode(ph.data()));
+                choose.setText("Đổi ảnh");
+                remove.setVisible(true);
+                Toaster.success(this, "Đã lưu ảnh bưu phẩm " + p.parcelCode());
+            }, ex -> { choose.setEnabled(true); Dialogs.error(this, ex); });
+        });
+        remove.addActionListener(ev -> {
+            if (!Dialogs.confirm(this, "Xóa ảnh bưu phẩm", "Xóa ảnh của " + p.parcelCode() + "?", true, "Xóa", "Hủy")) return;
+            Async.runVoid(() -> photoSvc.remove(p.parcelId()), () -> {
+                view.setImage(null);
+                choose.setText("Thêm ảnh");
+                remove.setVisible(false);
+            }, ex -> Dialogs.error(this, ex));
+        });
+        JPanel box = new JPanel();
+        box.setOpaque(false);
+        box.setLayout(new BoxLayout(box, BoxLayout.Y_AXIS));
+        view.setAlignmentX(Component.LEFT_ALIGNMENT);
+        box.add(view);
+        if (Guard.can(Permission.PARCEL_CREATE)) {
+            JPanel btns = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+            btns.setOpaque(false);
+            btns.setAlignmentX(Component.LEFT_ALIGNMENT);
+            btns.add(choose);
+            btns.add(remove);
+            box.add(Box.createVerticalStrut(8));
+            box.add(btns);
+        }
+        return box;
     }
 
     private static void put(JPanel box, JComponent c, int gapBefore) {

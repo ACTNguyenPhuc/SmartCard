@@ -56,6 +56,7 @@ public class CardScreen extends ScreenPanel {
 
     private final JButton btnIssue = Buttons.primary("Phát hành thẻ", "plus");
     private final JButton btnBlock = Buttons.secondary("Khóa thẻ", "lock");
+    private final JButton btnUnblockCard = Buttons.secondary("Mở khóa thẻ", "lock-open");
     private final JButton btnRevoke = Buttons.danger("Thu hồi", "ban");
     private final JButton btnReissue = Buttons.secondary("Cấp lại", "rotate");
     private final JButton btnUnblockPin = Buttons.secondary("Mở khóa PIN", "unlock-keyhole");
@@ -85,6 +86,7 @@ public class CardScreen extends ScreenPanel {
         actions.setOpaque(false);
         actions.add(btnIssue);
         actions.add(btnBlock);
+        actions.add(btnUnblockCard);
         actions.add(btnRevoke);
         actions.add(btnReissue);
         actions.add(btnUnblockPin);
@@ -128,6 +130,7 @@ public class CardScreen extends ScreenPanel {
         detail.onReadChip(this::readChip);
         btnIssue.addActionListener(e -> doIssue());
         btnBlock.addActionListener(e -> doLock(false));
+        btnUnblockCard.addActionListener(e -> doUnblockCard());
         btnRevoke.addActionListener(e -> doLock(true));
         btnReissue.addActionListener(e -> doReissue());
         btnUnblockPin.addActionListener(e -> doUnblockPin());
@@ -152,6 +155,7 @@ public class CardScreen extends ScreenPanel {
     private void applyPermissions() {
         btnIssue.setVisible(Guard.can(Permission.CARD_ISSUE));
         btnBlock.setVisible(Guard.can(Permission.CARD_BLOCK));
+        btnUnblockCard.setVisible(Guard.can(Permission.CARD_BLOCK));
         btnRevoke.setVisible(Guard.can(Permission.CARD_REVOKE));
         btnReissue.setVisible(Guard.can(Permission.CARD_ISSUE) && Guard.can(Permission.CARD_REVOKE));
         btnUnblockPin.setVisible(Guard.can(Permission.CARD_UNBLOCK));
@@ -241,6 +245,8 @@ public class CardScreen extends ScreenPanel {
         boolean has = st != null;
         btnIssue.setEnabled(!busy);
         btnBlock.setEnabled(!busy && has && ("ACTIVE".equals(st) || "PENDING".equals(st)));
+        btnUnblockCard.setEnabled(!busy && has && "BLOCKED".equals(st));
+        btnUnblockCard.setToolTipText(has ? "Mở khóa thẻ đang BLOCKED (thẻ REVOKED không mở lại được)" : "Chọn một thẻ BLOCKED trong danh sách");
         btnRevoke.setEnabled(!busy && has && Arrays.asList("PREPARING", "PENDING", "ACTIVE", "BLOCKED").contains(st));
         btnReissue.setEnabled(!busy && has);
         btnUnblockPin.setEnabled(!busy && has && "ACTIVE".equals(st));
@@ -296,6 +302,35 @@ public class CardScreen extends ScreenPanel {
         byte[] puk = CardPukDialog.ask(this, "Khóa cả thẻ trên chip?", "Thẻ " + r.cardNumber() + " đang trong đầu đọc và khớp hồ sơ",
                 "Nhập PUK để khóa luôn thẻ trên chip. Bỏ qua nếu chỉ khóa trong cơ sở dữ liệu (xác thực online vẫn bị từ chối).");
         return puk == null ? ChipOptions.NONE : ChipOptions.withPuk(puk);
+    }
+
+    // ------------------------------------------------------------------ mở khóa thẻ (BLOCKED -> ACTIVE)
+    private void doUnblockCard() {
+        final CardRow r = selected;
+        if (r == null) return;
+        Dialogs.Reason rs = Dialogs.reason(this, "Mở khóa thẻ", "FR-08 • " + label(r),
+                "Thẻ trở lại ACTIVE trong hệ thống ngay. Chỉ mở khóa sau khi đã xác minh danh tính chủ thẻ. Thẻ đã THU HỒI thì không mở lại được (hãy cấp lại thẻ).",
+                "Xác nhận mở khóa", false, "Tìm lại được thẻ", "Khóa nhầm", "Đã xác minh danh tính chủ thẻ", "Khác");
+        if (rs == null) return;
+        final String why = rs.reason() + (rs.note() == null || rs.note().isBlank() ? "" : " — " + rs.note().trim());
+        ChipOptions chip = ChipOptions.NONE;
+        if (lastMatch != null && lastMatch.status() == ChipMatch.Status.MATCH) {
+            byte[] puk = CardPukDialog.ask(this, "Mở khóa cả thẻ trên chip?", "Thẻ " + r.cardNumber() + " đang trong đầu đọc và khớp hồ sơ",
+                    "Nhập PUK để mở khóa luôn chip. Bỏ qua nếu chỉ mở khóa trong cơ sở dữ liệu (chip vẫn bị khóa cho tới khi nhập PUK).",
+                    "Mở khóa cả chip");
+            if (puk != null) chip = ChipOptions.withPuk(puk);
+        }
+        final ChipOptions fchip = chip;
+        setBusy(true);
+        Async.run(() -> lifecycle.unblockCard(r.cardId(), why, fchip), (LifecycleResult res) -> {
+            setBusy(false);
+            Toaster.success(this, "Đã mở khóa thẻ " + res.cardNumber() + (res.chipSynced() ? " (đã mở khóa cả chip)." : "."));
+            if (!res.warnings().isEmpty()) Dialogs.info(this, "Lưu ý khi mở khóa thẻ", String.join("\n", res.warnings()));
+            load();
+        }, (AppException e) -> {
+            setBusy(false);
+            Dialogs.error(this, e);
+        });
     }
 
     // ------------------------------------------------------------------ cấp lại

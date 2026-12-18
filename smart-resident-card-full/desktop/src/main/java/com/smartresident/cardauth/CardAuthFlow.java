@@ -22,8 +22,11 @@ import java.util.function.Supplier;
  * Điều phối thẻ (CardService) + verifier server (CardAuthService) cho UI/nghiệp vụ. Chạy ĐỒNG BỘ, có APDU/DB:
  * gọi từ thread nền (Async), không phải EDT. PIN (char[]) được xóa ngay sau dùng.
  *
- * <p>Thứ tự bắt buộc (FR-12): đọc thẻ -> tìm thẻ trong DB, kiểm trạng thái -> VERIFY_PIN -> phát challenge ->
- * SIGN_CHALLENGE -> verify trên server. PIN sai/khóa thì dừng, KHÔNG yêu cầu ký.
+ * <p>Mọi thao tác ký trên thẻ đều cần PIN trước: khóa riêng RSA nằm trên thẻ ở dạng đã bọc bằng MK và chỉ được giải mã sau
+ * VERIFY_PIN. {@link #authenticateCard(char[])}/{@link #verifyPinThenCardAuth} = PIN rồi SIGN_CHALLENGE (chứng minh THẺ thật);
+ * {@link #signTransaction}/{@link #authenticate} với operation giao dịch = PIN rồi SIGN_TRANSACTION (chứng minh CHỦ THẺ + ký giao dịch).
+ * Thứ tự bắt buộc (FR-12): đọc thẻ -> tìm thẻ trong DB, kiểm trạng thái -> VERIFY_PIN -> phát challenge -> ký -> verify trên server.
+ * PIN sai/khóa thì dừng, KHÔNG phát challenge, KHÔNG yêu cầu ký.
  */
 public class CardAuthFlow {
 
@@ -41,12 +44,80 @@ public class CardAuthFlow {
         this.auth = auth;
     }
 
-    /** Xác thực chủ thẻ: PIN + chữ ký số (CARD_AUTHENTICATED có hạn ngắn cho operation đã nêu). */
+    /**
+     * Xác thực THẺ (CARD_AUTH): nhập PIN rồi RSA. Khóa riêng RSA trên thẻ được bọc bằng MK nên chỉ giải mã được sau VERIFY_PIN
+     * ({@link #verifyPinThenCardAuth}); sau đó thẻ ký challenge (RSASSA-PSS) và server verify. Chứng minh thẻ vật lý nắm khóa riêng
+     * đã đăng ký + người cầm biết PIN. Xong thì hủy phiên PIN trên thẻ; PIN (char[]) bị xóa dù thành công hay lỗi.
+     */
+    public CardAuthResult authenticateCard(char[] pin) {
+        try {
+            Guard.requireAny(Permission.CARD_VERIFY, Permission.CARD_SELF);   // CARD_SELF: cư dân tự xác thực thẻ của mình (ResidentCardService kiểm đúng thẻ)
+            CardService svc = cards.get();
+            try {
+                return pinThenRsa(svc, pin);
+            } finally {
+                svc.resetSessionQuietly();
+            }
+        } finally {
+            if (pin != null) Arrays.fill(pin, '\0');
+        }
+    }
+
+    /**
+     * QUY TẮC: nhập PIN xong mới xác thực RSA. Thứ tự: đọc thẻ -> kiểm trạng thái chip + DB -> VERIFY_PIN (thẻ giải mã MK, DEK và khóa
+     * riêng RSA) -> phát challenge -> SIGN_CHALLENGE (RSASSA-PSS) -> verify trên server. PIN sai/khóa: ném PIN_INVALID/PIN_BLOCKED,
+     * chưa phát challenge nào. RSA thất bại: hủy phiên PIN trên thẻ ({@code resetSessionQuietly}) rồi ném lỗi để người gọi không đọc
+     * được dữ liệu. Thành công: phiên PIN còn mở trên thẻ cho người gọi đọc/ghi dữ liệu (người gọi tự reset). Không xóa {@code pin}.
+     */
+    public CardAuthResult verifyPinThenCardAuth(char[] pin) {
+        return pinThenRsa(cards.get(), pin);
+    }
+
+    /** Dạng tĩnh cho service dùng chung chip: PIN rồi RSA trên cùng {@code svc}. */
+    public static CardAuthResult verifyPinThenCardAuth(CardService svc, char[] pin) {
+        return new CardAuthFlow(() -> svc, new CardAuthService()).pinThenRsa(svc, pin);
+    }
+
+    private CardAuthResult pinThenRsa(CardService svc, char[] pin) {
+        Ready r = prepare(svc);
+        verifyPin(svc, r, pin);          // PIN sai/khóa: dừng, chưa có challenge nào
+        try {
+            return authenticateCardCore(svc, r);
+        } catch (RuntimeException e) {
+            svc.resetSessionQuietly();   // RSA lỗi: bỏ phiên PIN, không cho đọc dữ liệu
+            throw e;
+        }
+    }
+
+    /** Challenge–response RSA-PSS (CARD_AUTH) sau khi PIN đã được thẻ chấp nhận trên {@code svc}. */
+    private CardAuthResult authenticateCardCore(CardService svc, Ready r) {
+        Challenge ch = auth.issueChallenge(r.cardId, Operation.CARD_AUTH, r.key.keyId());
+        boolean toVerify = false;
+        try {
+            byte[] payload = new CanonicalPayload().operation(Operation.CARD_AUTH).cardId(r.cardId).keyId(ch.keyId())
+                    .challengeId(ch.challengeId()).nonce(ch.nonce()).timestampMillis(System.currentTimeMillis()).build();
+            byte[] sig = svc.signChallenge(payload);
+            toVerify = true;
+            return auth.verifyChallenge(ch.challengeId(), payload, sig);
+        } catch (AppException e) {
+            if (!toVerify) cancelQuietly(ch);
+            throw e;
+        }
+    }
+
+    /**
+     * Tương thích API cũ. {@link Operation#CARD_AUTH}: ủy quyền cho {@link #authenticateCard(char[])} (PIN rồi RSA-PSS).
+     * Các operation khác (PAYMENT, PARCEL_HANDOVER, FACILITY_CHECKIN/OUT, TOPUP): xác thực CHỦ THẺ — VERIFY_PIN rồi ký challenge bằng
+     * SIGN_TRANSACTION (thẻ chỉ cho ký khi đã đổi PIN mặc định; chưa đổi: PIN_CHANGE_REQUIRED) và verify trên server.
+     */
     public CardAuthResult authenticate(Operation op, char[] pin) {
         try {
             Guard.require(Permission.CARD_VERIFY);
             if (op == null || op == Operation.CARD_PRESENCE) {
                 throw new AppException(ErrorCode.VALIDATION_ERROR, "Operation không hợp lệ cho xác thực chủ thẻ.");
+            }
+            if (op == Operation.CARD_AUTH) {
+                return authenticateCard(pin);
             }
             CardService svc = cards.get();
             try {
@@ -57,7 +128,7 @@ public class CardAuthFlow {
                 try {
                     byte[] payload = new CanonicalPayload().operation(op).cardId(r.cardId).keyId(ch.keyId())
                             .challengeId(ch.challengeId()).nonce(ch.nonce()).timestampMillis(System.currentTimeMillis()).build();
-                    byte[] sig = svc.signChallenge(payload);
+                    byte[] sig = svc.signTransaction(payload);
                     toVerify = true;
                     return auth.verifyChallenge(ch.challengeId(), payload, sig);
                 } catch (AppException e) {

@@ -21,13 +21,19 @@ class PermissionMatrixTest {
 
     private static Set<Role> only(Role... r) { return EnumSet.copyOf(java.util.List.of(r)); }
 
+    /** Mọi vai trò nhân viên (không gồm RESIDENT). */
+    private static final Set<Role> STAFF = EnumSet.complementOf(EnumSet.of(RESIDENT));
+
     private static void assertRoles(Permission p, Role... expected) {
         assertEquals(only(expected), p.roles(), "Quyền " + p + " sai vai trò");
     }
 
     @Test
     void adminHasEveryPermission() {
-        for (Permission p : Permission.values()) assertTrue(p.grantedTo(ADMIN), p + " phải thuộc ADMIN");
+        for (Permission p : Permission.values()) {
+            if (p == CARD_SELF) continue;   // chỉ dành riêng cho cư dân
+            assertTrue(p.grantedTo(ADMIN), p + " phải thuộc ADMIN");
+        }
     }
 
     @Test
@@ -69,8 +75,26 @@ class PermissionMatrixTest {
 
     @Test
     void cardVerificationForAllRoles() {
-        assertEquals(EnumSet.allOf(Role.class), CARD_VERIFY.roles());
-        assertEquals(EnumSet.allOf(Role.class), CARD_READ.roles());
+        assertEquals(STAFF, CARD_VERIFY.roles());
+        assertEquals(STAFF, CARD_READ.roles());
+    }
+
+    @Test
+    void residentOnlyHasCardSelf() {
+        assertRoles(CARD_SELF, RESIDENT);
+        for (Permission p : Permission.values()) {
+            assertEquals(p == CARD_SELF, p.grantedTo(RESIDENT), "RESIDENT / " + p);
+        }
+        assertFalse(CARD_SELF.grantedTo(ADMIN));
+        assertTrue(Role.RESIDENT.ordinal() == Role.values().length - 1, "RESIDENT phải là vai trò cuối (ưu tiên thấp nhất)");
+    }
+
+    @Test
+    void recoveryPermissions() {
+        assertRoles(RECOVERY_REQUEST, ADMIN, MANAGER, RECEPTION);
+        assertRoles(RECOVERY_APPROVE, ADMIN);
+        assertRoles(RECOVERY_EXECUTE, ADMIN);
+        assertRoles(RECOVERY_KEY_MANAGE, ADMIN);
     }
 
     @Test
@@ -107,7 +131,7 @@ class PermissionMatrixTest {
 
     @Test
     void reportsScopedForNonManagers() {
-        assertEquals(EnumSet.allOf(Role.class), REPORT_VIEW.roles());
+        assertEquals(STAFF, REPORT_VIEW.roles());
         assertRoles(REPORT_ALL, ADMIN, MANAGER);
     }
 

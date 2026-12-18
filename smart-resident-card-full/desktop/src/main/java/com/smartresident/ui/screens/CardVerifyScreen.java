@@ -40,9 +40,12 @@ import java.util.HexFormat;
 import java.util.Set;
 
 /**
- * UI-06 Xác thực thẻ (FR-09..13): reader + điều khiển thẻ ảo, thông tin thẻ (đọc từ chip, đối chiếu DB nếu có quyền xem thẻ),
- * nhập PIN (che ký tự, xóa ngay sau gửi) -> {@link CardAuthFlow#authenticate} (PIN + chữ ký số), kiểm tra hiện diện thẻ
- * ({@link CardAuthFlow#presenceCheck}: KHÔNG xác thực chủ thẻ), vùng kết quả challenge (VERIFIED/REJECTED + mã lỗi nghiệp vụ
+ * UI-06 Xác thực thẻ (FR-09..13): reader + điều khiển thẻ ảo, thông tin thẻ (đọc từ chip, đối chiếu DB nếu có quyền xem thẻ).
+ * "Xác thực thẻ (RSA)" -> {@link CardAuthFlow#authenticateCard(char[])}: nhập PIN (che ký tự, xóa ngay sau gửi) để thẻ giải mã khóa riêng
+ * RSA đã bọc bằng MK, rồi thẻ ký challenge (RSA-PSS) và server kiểm bằng public key đã đăng ký: chứng minh thẻ thật + người cầm biết PIN.
+ * Kết quả hiển thị cả bước PIN lẫn bước RSA. PIN còn là điều kiện ký giao dịch (thanh toán, nạp ví, bàn giao...) ở các màn
+ * nghiệp vụ. Kiểm tra hiện diện thẻ
+ * ({@link CardAuthFlow#presenceCheck}: KHÔNG xác thực gì), vùng kết quả challenge (VERIFIED/REJECTED + mã lỗi nghiệp vụ
  * + mã tham chiếu), key_id/public key dạng kỹ thuật và đổi PIN (FR-10). Mọi lệnh thẻ/DB chạy trong {@link Async}; mất reader/rút
  * thẻ giữa chừng chỉ hiện lỗi và quay về NO_CARD.
  */
@@ -63,14 +66,14 @@ public class CardVerifyScreen extends ScreenPanel {
     private final CardQueryService query = new CardQueryService();
 
     private final ReaderControlPanel reader = new ReaderControlPanel(true);
-    private final Stepper stepper = new Stepper(false, "1 Kết nối reader", "2 Nhập PIN", "3 Ký challenge", "4 Kết quả");
+    private final Stepper stepper = new Stepper(false, "1 Kết nối reader", "2 Nhập PIN", "3 Thẻ ký RSA-PSS", "4 Kết quả");
     private final JPanel infoBox = vbox();
     private final JPanel resultBox = vbox();
     private final JPanel pinMsgHolder = new JPanel(new BorderLayout());
     private final JPasswordField pin = new JPasswordField();
     private final FormField pinField = new FormField("Nhập PIN", pin);
     private final JLabel triesLabel = new JLabel();
-    private final JButton btnAuth = Buttons.primary("Xác thực (PIN + chữ ký số)", "signature");
+    private final JButton btnAuth = Buttons.primary("Xác thực thẻ (RSA)", "signature");
     private final JButton btnClear = Buttons.secondary("Hủy");
     private final JButton btnChangePin = Buttons.secondary("Đổi PIN", "key");
     private final JButton btnPresence = Buttons.secondary("Kiểm tra hiện diện thẻ", "id-card");
@@ -88,6 +91,7 @@ public class CardVerifyScreen extends ScreenPanel {
     private boolean busy;
     private int retriesHint = -1;
     private AppException pinFailure;
+    private String lastOp = Operation.CARD_AUTH.name();
     private long snapSeq;
     private CardState lastState;
 
@@ -162,7 +166,8 @@ public class CardVerifyScreen extends ScreenPanel {
     private JComponent buildMiddle() {
         JPanel card = Panels.card(new BorderLayout(), 16);
         JPanel box = vbox();
-        box.add(left(Panels.section("Xác thực PIN")));
+        // --- xác thực THẺ: PIN (mở khóa riêng RSA trên thẻ) rồi RSA-PSS
+        box.add(left(Panels.section("Xác thực thẻ (PIN → RSA)")));
         box.add(Box.createVerticalStrut(12));
         pin.putClientProperty("JPasswordField.showRevealButton", false);
         pin.putClientProperty("JTextField.placeholderText", "6–8 chữ số");
@@ -178,21 +183,22 @@ public class CardVerifyScreen extends ScreenPanel {
         pinMsgHolder.setOpaque(false);
         pinMsgHolder.setAlignmentX(Component.LEFT_ALIGNMENT);
         box.add(pinMsgHolder);
-
-        btnAuth.setAlignmentX(Component.LEFT_ALIGNMENT);
-        JPanel r1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        JPanel r1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         r1.setOpaque(false);
         r1.setAlignmentX(Component.LEFT_ALIGNMENT);
         r1.add(btnAuth);
+        r1.add(btnClear);
         box.add(r1);
-        box.add(Box.createVerticalStrut(8));
-        JPanel r2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-        r2.setOpaque(false);
-        r2.setAlignmentX(Component.LEFT_ALIGNMENT);
-        r2.add(btnClear);
-        r2.add(btnChangePin);
-        box.add(r2);
-        box.add(note("Nghiệp vụ cư dân bắt buộc VERIFY_PIN trước khi ký challenge. PIN được kiểm tra trên chip, không lưu và không ghi log.", 10));
+        box.add(note("Nhập PIN mở khóa riêng RSA trên thẻ, rồi thẻ ký challenge (RSA-PSS) để chứng minh thẻ thật. Hệ thống phát challenge một lần "
+                + "(nonce + TTL) và server kiểm chữ ký bằng public key đã đăng ký. PIN được kiểm tra trên chip, không lưu và không ghi log; "
+                + "PIN sai thì thẻ không ký và không có challenge nào được phát.", 8));
+        JPanel r1b = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        r1b.setOpaque(false);
+        r1b.setAlignmentX(Component.LEFT_ALIGNMENT);
+        r1b.setBorder(BorderFactory.createEmptyBorder(10, 0, 0, 0));
+        r1b.add(btnPresence);
+        box.add(r1b);
+        box.add(note("Chỉ kiểm tra thẻ có mặt và còn hiệu lực (CARD_PRESENCE_CHECK). Không PIN, không chữ ký số.", 6));
 
         JSeparator sep = new JSeparator();
         sep.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -200,12 +206,17 @@ public class CardVerifyScreen extends ScreenPanel {
         box.add(Box.createVerticalStrut(16));
         box.add(sep);
         box.add(Box.createVerticalStrut(16));
-        JPanel r3 = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+
+        // --- đổi PIN
+        box.add(left(Panels.section("Mã PIN")));
+        box.add(Box.createVerticalStrut(12));
+        JPanel r3 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         r3.setOpaque(false);
         r3.setAlignmentX(Component.LEFT_ALIGNMENT);
-        r3.add(btnPresence);
+        r3.add(btnChangePin);
         box.add(r3);
-        box.add(note("Chỉ kiểm tra thẻ có mặt và còn hiệu lực (CARD_PRESENCE_CHECK). KHÔNG xác thực chủ thẻ: không PIN, không chữ ký số.", 8));
+        box.add(note("PIN cũng là điều kiện để thẻ ký giao dịch (thanh toán, nạp ví, bàn giao, check-in) ở các màn nghiệp vụ. Thẻ còn PIN mặc định "
+                + "chưa được dùng cho các thao tác đó nhưng vẫn xác thực thẻ được; cư dân cần đổi PIN ở lần đăng nhập đầu.", 10));
         card.add(wrapScroll(box), BorderLayout.CENTER);
         return card;
     }
@@ -304,18 +315,20 @@ public class CardVerifyScreen extends ScreenPanel {
     }
 
     // ------------------------------------------------------------------ thao tác
+    /** PIN (che ký tự, xóa ngay sau gửi) -> thẻ giải mã khóa riêng RSA -> challenge RSA-PSS -> server verify. */
     private void doAuth() {
         if (busy || !btnAuth.isEnabled()) return;
         char[] p = pin.getPassword();
-        pin.setText("");   // xóa ngay khỏi ô nhập
+        pin.setText("");
         if (!CardUi.allDigits(p, 6, 8)) {
             Arrays.fill(p, '\0');
             pinField.setError("PIN gồm 6–8 chữ số");
             return;
         }
         pinField.clearError();
-        startBusy("Đang xác thực PIN và ký challenge trên thẻ…");
-        Async.run(() -> flow.authenticate(Operation.CARD_AUTH, p), ok -> {
+        lastOp = Operation.CARD_AUTH.name();
+        startBusy("Đang kiểm tra PIN trên thẻ, rồi để thẻ ký challenge bằng khóa riêng RSA…");
+        Async.run(() -> flow.authenticateCard(p), ok -> {
             busy = false;
             lastOk = ok;
             lastAt = Instant.now();
@@ -325,8 +338,11 @@ public class CardVerifyScreen extends ScreenPanel {
             render();
             countdown.start();
             refreshSnap();
-            Toaster.success(this, "Xác thực thành công: thẻ " + ok.cardNumber() + " (CARD_AUTHENTICATED).");
-        }, this::onFailure);
+            Toaster.success(this, "Xác thực thẻ thành công: " + ok.cardNumber() + " (PIN đúng, chữ ký RSA hợp lệ).");
+        }, e -> {
+            Arrays.fill(p, '\0');
+            onFailure(e);
+        });
     }
 
     private void doPresence() {
@@ -426,7 +442,7 @@ public class CardVerifyScreen extends ScreenPanel {
         boolean pinLocked = snap != null && !snap.info().isBlank() && tries == 0;
         boolean canPin = ready && !busy && (snap == null || (active && !pinLocked));
         pin.setEnabled(canPin);
-        btnAuth.setEnabled(canPin && snap != null);
+        btnAuth.setEnabled(canPin && snap != null && !snap.info().isBlank());
         btnPresence.setEnabled(ready && !busy && snap != null && !snap.info().isBlank());
         btnCardData.setEnabled(ready && !busy && snap != null);
         btnChangePin.setEnabled(ready && !busy && active && !pinLocked);
@@ -443,7 +459,7 @@ public class CardVerifyScreen extends ScreenPanel {
         if (pinFailure != null) pinMessage(pinFailure);
         else if (pinLocked) pinMessageText(Theme.Tone.DANGER, "PIN đã bị khóa. Nhờ quản trị viên mở khóa PIN bằng PUK (màn Thẻ thông minh) hoặc thay thẻ.");
         else if (snap != null && !active && !snap.info().isBlank()) {
-            pinMessageText(Theme.Tone.WARNING, "Thẻ trên chip ở trạng thái " + snap.info().stateName() + ", chưa thể xác thực chủ thẻ.");
+            pinMessageText(Theme.Tone.WARNING, "Thẻ trên chip ở trạng thái " + snap.info().stateName() + ", chưa thể xác thực thẻ.");
         }
         pinMsgHolder.revalidate();
         pinMsgHolder.repaint();
@@ -505,7 +521,7 @@ public class CardVerifyScreen extends ScreenPanel {
             JButton view = Buttons.text("Xem đầy đủ", "eye");
             view.setMargin(new Insets(4, 0, 4, 10));
             view.setPreferredSize(new Dimension(view.getPreferredSize().width, 28));
-            view.addActionListener(e -> CardUi.showKey(this, "Public key trên thẻ", "ECDSA P-256 • 04‖X‖Y • đọc trực tiếp từ chip", full,
+            view.addActionListener(e -> CardUi.showKey(this, "Public key trên thẻ", "RSA-2048 • modulus‖exponent • đọc trực tiếp từ chip", full,
                     sn.key() == null ? null : PublicKeys.format(sn.key().fingerprint())));
             row.add(view);
             JLabel cmp;
@@ -522,7 +538,7 @@ public class CardVerifyScreen extends ScreenPanel {
         remaining.setText("");
         switch (kind) {
             case NONE -> {
-                resultBox.add(note("Chưa có kết quả. Đặt thẻ vào đầu đọc, nhập PIN rồi bấm \"Xác thực\", hoặc bấm \"Kiểm tra hiện diện thẻ\".", 0));
+                resultBox.add(note("Chưa có kết quả. Đặt thẻ vào đầu đọc, nhập PIN rồi bấm \"Xác thực thẻ (RSA)\": PIN mở khóa riêng RSA trên thẻ, sau đó thẻ ký challenge (RSA-PSS).", 0));
             }
             case BUSY -> {
                 JLabel l = new JLabel(Html.wrap(busyText, 240));
@@ -561,15 +577,16 @@ public class CardVerifyScreen extends ScreenPanel {
         addKv(resultBox, "Thao tác (operation)", r.operation().name(), false);
         addKv(resultBox, "Thẻ", r.cardNumber() + (snap != null && snap.db() != null && snap.db().residentName() != null ? " • " + snap.db().residentName() : ""), false);
         String key = snap != null && snap.db() != null && snap.db().keyLabel() != null ? snap.db().keyLabel() : CardUi.shortId(r.keyId());
-        addKv(resultBox, "Chữ ký", "Hợp lệ (key_id " + key + ")", false);
+        addKv(resultBox, "Bước 1 — PIN", "Đúng: thẻ đã giải mã khóa riêng RSA (bọc bằng MK)", false);
+        addKv(resultBox, "Bước 2 — RSA-PSS", "Chữ ký hợp lệ (key_id " + key + ") — thẻ thật", false);
         addKv(resultBox, "Thời điểm", CardUi.dateTime(r.authenticatedAt()), false);
         resultBox.add(CardUi.fieldLabel("Hiệu lực còn lại"));
         remaining.setFont(Theme.font(13, Font.PLAIN));
         remaining.setAlignmentX(Component.LEFT_ALIGNMENT);
         resultBox.add(remaining);
-        resultBox.add(note("Kết quả có hạn ngắn và gắn với thao tác " + r.operation().name() + "; các nghiệp vụ khác phải xác thực lại.", 8));
+        resultBox.add(note("Kết quả xác thực THẺ (PIN rồi RSA), có hạn ngắn và gắn với thao tác " + r.operation().name() + ". Giao dịch tài chính/bàn giao vẫn cần PIN và chữ ký giao dịch riêng.", 8));
         JButton again = Buttons.secondary("Làm mới challenge", "rotate");
-        again.addActionListener(e -> { doCancel(); pin.requestFocusInWindow(); });
+        again.addActionListener(e -> { doCancel(); doAuth(); });
         JPanel bp = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         bp.setOpaque(false);
         bp.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -582,7 +599,7 @@ public class CardVerifyScreen extends ScreenPanel {
     private void renderPresence() {
         CardAuthResult r = lastOk;
         resultBox.add(badges(new StatusBadge(r.resultName(), Theme.Tone.INFO)));
-        Banner b = new Banner(Theme.Tone.WARNING, "Chỉ xác nhận thẻ có mặt và còn hiệu lực trong hệ thống. KHÔNG xác thực chủ thẻ — "
+        Banner b = new Banner(Theme.Tone.WARNING, "Chỉ xác nhận thẻ có mặt và còn hiệu lực trong hệ thống. KHÔNG nhập PIN, KHÔNG xác thực thẻ/chủ thẻ — "
                 + "không dùng cho thanh toán, bàn giao hay check-in.", 240);
         b.setAlignmentX(Component.LEFT_ALIGNMENT);
         resultBox.add(Box.createVerticalStrut(8));
@@ -603,7 +620,7 @@ public class CardVerifyScreen extends ScreenPanel {
         AppException e = lastErr;
         boolean transport = kind == Kind.ERROR;
         resultBox.add(badges(StatusBadge.of(transport ? "ERROR" : "REJECTED"), new StatusBadge(e.code().name(), Theme.Tone.DANGER)));
-        JLabel msg = new JLabel(Html.wrap(e.getMessage(), 240));
+        JLabel msg = new JLabel(Html.wrap(e.code() == ErrorCode.PIN_CHANGE_REQUIRED ? CardUi.friendly(e) : e.getMessage(), 240));
         msg.setFont(Theme.FONT_LABEL);
         msg.setForeground(Theme.TEXT);
         msg.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -611,7 +628,7 @@ public class CardVerifyScreen extends ScreenPanel {
         resultBox.add(msg);
         addKv(resultBox, "Mã lỗi nghiệp vụ", e.code().name(), false);
         addKv(resultBox, "Mã tham chiếu", e.correlationId(), true);
-        addKv(resultBox, "Thao tác (operation)", Operation.CARD_AUTH.name(), false);
+        addKv(resultBox, "Thao tác (operation)", lastOp, false);
         addKv(resultBox, "Thời điểm", CardUi.dateTime(lastAt), false);
         String hint = hintFor(e);
         if (hint != null) resultBox.add(note(hint, 10));
@@ -623,7 +640,7 @@ public class CardVerifyScreen extends ScreenPanel {
             case PIN_BLOCKED -> "PIN đã bị khóa. Nhờ quản trị viên mở khóa PIN bằng PUK (màn Thẻ thông minh → Mở khóa PIN) hoặc thay thẻ.";
             case CARD_BLOCKED -> "Thẻ đang bị khóa. Liên hệ Ban quản lý; thẻ phải được mở khóa hoặc cấp lại.";
             case CARD_REVOKED -> "Thẻ đã bị thu hồi vĩnh viễn. Cần cấp thẻ mới cho cư dân.";
-            case CHALLENGE_EXPIRED, REPLAY_DETECTED, SIGNATURE_INVALID -> "Hãy bấm \"Làm mới challenge\" và xác thực lại từ đầu.";
+            case CHALLENGE_EXPIRED, REPLAY_DETECTED, SIGNATURE_INVALID -> "Hãy bấm \"Xác thực thẻ (RSA)\" lại để phát challenge mới.";
             case CARD_NOT_PRESENT, READER_NOT_FOUND -> "Mất kết nối thẻ/đầu đọc giữa chừng. Đặt lại thẻ rồi thử lại; không có thao tác nào được ghi nhận.";
             default -> null;
         };

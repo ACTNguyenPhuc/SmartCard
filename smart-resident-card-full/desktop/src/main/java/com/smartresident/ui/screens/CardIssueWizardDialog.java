@@ -5,14 +5,20 @@ import com.smartresident.card.CardInfo;
 import com.smartresident.card.CardManager;
 import com.smartresident.card.CardState;
 import com.smartresident.card.CardStateListener;
+import com.smartresident.cards.model.DataWriteResult;
 import com.smartresident.cards.model.InitialSecrets;
 import com.smartresident.cards.model.IssueResult;
+import com.smartresident.cards.model.IssueStep;
 import com.smartresident.cards.model.PublicKeyInfo;
 import com.smartresident.cards.service.CardIssueService;
 import com.smartresident.cards.service.IssueSession;
 import com.smartresident.cards.service.PinPolicy;
 import com.smartresident.crypto.PublicKeys;
 import com.smartresident.error.AppException;
+import com.smartresident.error.ErrorCode;
+import com.smartresident.resident.service.ResidentAccountService;
+import com.smartresident.security.Guard;
+import com.smartresident.security.Permission;
 import com.smartresident.resident.model.ResidentLookup;
 import com.smartresident.resident.service.ResidentService;
 import com.smartresident.ui.components.Banner;
@@ -40,22 +46,30 @@ import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 
 /**
- * Wizard "Cấp phát &amp; cá thể hóa thẻ" (FR-06, 10 bước, Figma): Stepper dọc bên trái, nội dung bước bên phải, chân trang
- * [Hủy quy trình] [Quay lại] [Tiếp tục]. Điều phối {@link IssueSession}: mọi lệnh thẻ/DB chạy trong {@link Async}.
+ * Wizard "Cấp phát &amp; cá thể hóa thẻ" (FR-06, 10 bước v2, Figma): Stepper dọc bên trái, nội dung bước bên phải, chân trang
+ * [Hủy quy trình] [Quay lại] [Tiếp tục]. Điều phối {@link IssueSession}: mọi lệnh thẻ/DB chạy trong {@link Async}. Danh sách bước lấy từ
+ * {@link IssueStep} (nguồn sự thật ở service).
  *
- * <p>Điểm dừng chờ người dùng: bước 1 (chọn cư dân), bước 2 (đặt thẻ trống), bước 5 (ghi lại PIN/PUK — hiển thị MỘT lần rồi xóa),
- * bước 8 (cư dân nhập PIN mới). Các bước còn lại chạy nối tiếp tự động, mỗi bước hiện tiến trình và trạng thái trên Stepper.
- * Lỗi tạm thời (không có thẻ/reader...) giữ nguyên bước và đổi nút thành "Thử lại"; lỗi chết (phiên FAILED) khóa wizard,
- * chỉ còn "Đóng". Không đóng được giữa chừng nếu chưa xác nhận hủy (nút X/Esc cũng hỏi).
+ * <p>Thẻ luôn được cấp với PIN MẶC ĐỊNH (hằng số công khai {@code card.default_pin}): nhân viên KHÔNG chọn/không biết PIN riêng của cư dân,
+ * không có bước "đổi PIN lúc cấp"; cư dân đăng nhập tài khoản RESIDENT và đổi PIN ở lần đầu (màn "Thẻ của tôi"). PUK: hệ thống sinh 12 chữ số
+ * ngẫu nhiên hoặc nhân viên nhập 8–16 chữ số ({@link PinPolicy#validatePuk}).
+ *
+ * <p>Điểm dừng chờ người dùng: bước 1 (chọn cư dân), bước 2 (đặt thẻ trống), bước 5 (chọn cách đặt PUK). Các bước còn lại chạy nối tiếp
+ * tự động, mỗi bước hiện tiến trình trên Stepper. Cuối cùng khung "bí mật hiển thị MỘT lần" cho PUK và tài khoản RESIDENT (tên đăng nhập
+ * + mật khẩu tạm) rồi xóa khỏi bộ nhớ khi đóng. Lỗi tạm thời (không có thẻ/reader, thiếu khóa Recovery...) giữ nguyên bước và đổi nút thành
+ * "Thử lại"; lỗi chết (phiên FAILED) khóa wizard, chỉ còn "Đóng". Không đóng được giữa chừng nếu chưa xác nhận hủy (nút X/Esc cũng hỏi).
  */
 public class CardIssueWizardDialog extends JDialog {
-    private static final String[] LABELS = {
-            "1. Chọn cư dân", "2. Kết nối thẻ trống", "3. Xác nhận applet/AID", "4. Khởi tạo card_id / card_number",
-            "5. PIN ban đầu", "6. Sinh cặp khóa trên thẻ", "7. Đăng ký public key", "8. Đổi PIN lần đầu",
-            "9. Challenge xác minh", "10. Kích hoạt thẻ"};
-    private static final String[] TITLES = {
-            "Chọn cư dân", "Kết nối thẻ trống", "Xác nhận applet/AID", "Khởi tạo card_id / card_number", "PIN ban đầu",
-            "Sinh cặp khóa trên thẻ", "Đăng ký public key", "Đổi PIN lần đầu", "Challenge xác minh", "Kích hoạt thẻ"};
+    private static final String[] LABELS = labels(true);
+    private static final String[] TITLES = labels(false);
+
+    private static String[] labels(boolean numbered) {
+        IssueStep[] all = IssueStep.values();
+        String[] out = new String[all.length - 1];   // bỏ DONE
+        for (int i = 0; i < out.length; i++) out[i] = numbered ? all[i].number() + ". " + all[i].label() : all[i].label();
+        return out;
+    }
+
     private static final int RESULT = 10;
 
     private final CardIssueService service;
@@ -89,12 +103,10 @@ public class CardIssueWizardDialog extends JDialog {
     private javax.swing.Timer resDebounce;
     private ReaderChip stateChip;
     private IssueSecretBox secretBox;
-    private JPanel choicePanel, revealPanel, customFields;
+    private JPanel customFields;
     private JRadioButton rbRandom, rbCustom;
-    private JPasswordField secPin, secPinConfirm, secPuk, secPukConfirm;
-    private FormField secPinField, secPinConfirmField, secPukField, secPukConfirmField;
-    private JPasswordField pinNew, pinConfirm;
-    private FormField pinNewField, pinConfirmField;
+    private JPasswordField secPuk, secPukConfirm;
+    private FormField secPukField, secPukConfirmField;
     private List<JButton> simButtons = new ArrayList<>();
     private final CardStateListener cardListener = (s, r) -> SwingUtilities.invokeLater(() -> onCardState(s));
 
@@ -149,10 +161,10 @@ public class CardIssueWizardDialog extends JDialog {
         d.residentLabel = "Trần Minh Anh (CD-0001)";
         d.previewCard = "SRC-000101";
         d.previewKey = "K-03";
-        d.log.add("✓ Bước 3: Applet v1.0, thẻ BLANK, PIN 3 lần, PUK 5 lần");
+        d.log.add("✓ Bước 3: Applet v2.0, thẻ BLANK, PIN 3 lần, PUK 5 lần");
         d.log.add("✓ Bước 4: Đã tạo hồ sơ thẻ SRC-000101 (PREPARING)");
         for (int i = 0; i < Math.min(step, 10); i++) d.stepper.setStatus(i, IssueStepper.Status.DONE);
-        if (step < 10 && step > 0 && step != 1 && step != 4 && step != 7) d.stepper.setStatus(step, IssueStepper.Status.RUNNING);
+        if (step < 10 && step > 0 && step != 1 && step != 4) d.stepper.setStatus(step, IssueStepper.Status.RUNNING);
         d.cur = step;
         if (step == 0) {
             d.residentLabel = null;
@@ -161,18 +173,19 @@ public class CardIssueWizardDialog extends JDialog {
                 for (ResidentLookup r : d.residents.eligibleForCard(null, 50)) d.resModel.addElement(r);
                 if (!d.resModel.isEmpty()) d.resList.setSelectedIndex(0);
             } catch (RuntimeException ignored) { /* không có phiên/DB: để trống */ }
-        } else if (step == 4) {
-            d.renderStep(4);
-            d.showSecrets("482916".toCharArray(), "73049518".toCharArray());   // giá trị mẫu, không phải bí mật thật
         } else if (step == RESULT) {
             d.done = true;
+            // giá trị mẫu, KHÔNG phải bí mật thật
             d.result = new IssueResult(java.util.UUID.randomUUID(), "SRC-000101", java.util.UUID.randomUUID(), "K-03",
                     "9F 2C 41 7A B0 33 E1 5D 08 6C 92 4E A7 11 F3 CB 5A 70 2D 84 19 E6 B2 C0 3F 7D 55 A8 14 9B 60 EE",
-                    "CD-0001", "Trần Minh Anh", java.time.LocalDateTime.now());
+                    "CD-0001", "Trần Minh Anh", java.time.LocalDateTime.now(),
+                    new InitialSecrets("123456".toCharArray(), "408155739206".toCharArray()),
+                    new ResidentAccountService.AccountResult(java.util.UUID.randomUUID(), "cd-0001", "Kq7#mWx2Rb9P".toCharArray(), true, true),
+                    java.util.List.of());
             d.renderStep(RESULT);
         } else {
             d.renderStep(step);
-            if (step != 1 && step != 7) d.setRunning(running(step));
+            if (step != 1 && step != 4) d.setRunning(running(step));
         }
         d.pack();
         return d;
@@ -182,10 +195,12 @@ public class CardIssueWizardDialog extends JDialog {
         return switch (i) {
             case 2 -> "Đang chọn applet và đọc thông tin thẻ…";
             case 3 -> "Đang tạo hồ sơ thẻ…";
-            case 5 -> "Đang sinh khóa trong chip…";
-            case 6 -> "Đang đăng ký public key…";
-            case 8 -> "Đang kiểm tra chữ ký challenge…";
-            case 9 -> "Đang kích hoạt thẻ…";
+            case 4 -> "Đang chuẩn bị PIN mặc định và PUK…";
+            case 5 -> "Đang nạp khóa Recovery và sinh khóa trong chip (PBKDF2 có thể mất vài giây)…";
+            case 6 -> "Đang đăng ký public key và lưu ký quỹ khóa…";
+            case 7 -> "Đang ký challenge RSA-PSS và kiểm chữ ký…";
+            case 8 -> "Đang ghi thông tin, ảnh lên thẻ và lưu bản sao bản mã…";
+            case 9 -> "Đang kích hoạt thẻ và tài khoản cư dân…";
             default -> "Đang xử lý…";
         };
     }
@@ -311,7 +326,16 @@ public class CardIssueWizardDialog extends JDialog {
         stepTitle.setText(i >= RESULT ? "Hoàn tất cấp thẻ" : "Bước " + (i + 1) + ": " + TITLES[i]);
         wipeSecretsIfLeaving(i);
         bodyHolder.removeAll();
-        bodyHolder.add(buildBody(i), BorderLayout.NORTH);
+        if (i >= RESULT) {
+            JScrollPane sp = new JScrollPane(buildBody(i), ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED, ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+            sp.setBorder(BorderFactory.createEmptyBorder());
+            sp.setOpaque(false);
+            sp.getViewport().setOpaque(false);
+            sp.getVerticalScrollBar().setUnitIncrement(16);
+            bodyHolder.add(sp, BorderLayout.CENTER);
+        } else {
+            bodyHolder.add(buildBody(i), BorderLayout.NORTH);
+        }
         setRunning(null);
         refreshLog();
         updateButtons();
@@ -321,7 +345,7 @@ public class CardIssueWizardDialog extends JDialog {
     }
 
     private void wipeSecretsIfLeaving(int next) {
-        if (next != 4 && secretBox != null) { secretBox.wipe(); secretBox = null; }
+        if (next != RESULT && secretBox != null) { secretBox.wipe(); secretBox = null; }
     }
 
     private JComponent buildBody(int i) {
@@ -342,24 +366,31 @@ public class CardIssueWizardDialog extends JDialog {
             }
             case 4 -> buildSecrets(p);
             case 5 -> {
-                banner(p, Theme.Tone.INFO, "Đang sinh khóa trong chip... Private key không bao giờ rời khỏi thẻ.");
+                banner(p, Theme.Tone.INFO, "Nạp khóa công khai Recovery của tổ chức vào thẻ, rồi thẻ tự sinh khóa RSA xác thực, Master Key và khóa dữ liệu; khóa riêng RSA "
+                        + "được mã hóa bằng Master Key (chỉ dùng được sau khi nhập PIN). Khóa riêng RSA và các khóa mã hóa KHÔNG bao giờ rời khỏi thẻ.");
                 field(p, "Số thẻ", cardNumber(), false);
-                field(p, "key_id", keyLabel() == null ? "(chờ đăng ký)" : keyLabel(), false);
-                banner(p, Theme.Tone.WARNING, "Nếu lỗi sinh khóa, thẻ được đánh dấu PERSONALIZATION_FAILED và không được kích hoạt.");
+                banner(p, Theme.Tone.WARNING, "Nếu lỗi cá thể hóa, thẻ được đánh dấu PERSONALIZATION_FAILED và không được kích hoạt. "
+                        + "Chưa có khóa Recovery đang hoạt động thì không cấp được thẻ (Quản trị viên tạo ở mục Khôi phục thẻ).");
             }
             case 6 -> {
-                banner(p, Theme.Tone.INFO, "Đọc public key và fingerprint từ thẻ, đối chiếu rồi lưu vào hệ thống (trạng thái REGISTERED).");
+                banner(p, Theme.Tone.INFO, "Đọc public key, fingerprint và bản mã khóa (ký quỹ W_recovery) từ thẻ, đối chiếu rồi lưu vào hệ thống "
+                        + "(khóa REGISTERED + ký quỹ ACTIVE).");
                 field(p, "Số thẻ", cardNumber(), false);
                 field(p, "key_id", keyLabel() == null ? "(chờ đăng ký)" : keyLabel(), false);
             }
-            case 7 -> buildPinInput(p);
-            case 8 -> {
-                banner(p, Theme.Tone.INFO, "Kích hoạt thẻ trên chip rồi ký một challenge ngẫu nhiên; chữ ký được kiểm bằng public key đã đăng ký.");
+            case 7 -> {
+                banner(p, Theme.Tone.INFO, "Nhập PIN mặc định để thẻ mở khóa riêng RSA, kích hoạt thẻ trên chip rồi thẻ ký một challenge ngẫu nhiên dùng một lần bằng RSA-PSS; "
+                        + "chữ ký được kiểm bằng public key đã đăng ký. Bước này chứng minh THẺ nắm khóa riêng.");
                 field(p, "Số thẻ", cardNumber(), false);
                 field(p, "key_id", keyLabel(), false);
             }
+            case 8 -> {
+                banner(p, Theme.Tone.INFO, "Ghi thông tin cư dân và ảnh chân dung lên thẻ (mã hóa AES-256-GCM trong chip) và lưu bản sao BẢN MÃ ở hệ thống để "
+                        + "khôi phục khi mất thẻ. Thẻ cho ghi dữ liệu bằng phiên PIN mặc định (đã mở ở bước trước) nhưng chặn đọc cho tới khi cư dân đổi PIN.");
+                field(p, "Số thẻ", cardNumber(), false);
+            }
             case 9 -> {
-                banner(p, Theme.Tone.INFO, "Ghi nhận kích hoạt trong hệ thống: thẻ và khóa chuyển sang ACTIVE, ghi audit.");
+                banner(p, Theme.Tone.INFO, "Ghi nhận kích hoạt: thẻ và khóa chuyển sang ACTIVE, tạo/cấp quyền tài khoản RESIDENT cho cư dân (mật khẩu tạm), ghi audit.");
                 field(p, "Số thẻ", cardNumber(), false);
                 field(p, "key_id", keyLabel(), false);
             }
@@ -495,88 +526,52 @@ public class CardIssueWizardDialog extends JDialog {
         }
     }
 
-    // ---- bước 5
+    // ---- bước 5 (PUK)
     private void buildSecrets(JPanel p) {
-        // --- pha 1: chọn cách đặt PIN/PUK
-        choicePanel = new JPanel();
-        choicePanel.setOpaque(false);
-        choicePanel.setLayout(new BoxLayout(choicePanel, BoxLayout.Y_AXIS));
-        choicePanel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        banner(choicePanel, Theme.Tone.INFO, "Chọn cách đặt PIN ban đầu và PUK cho thẻ. PIN ban đầu chỉ dùng một lần "
-                + "(cư dân sẽ tự đặt PIN mới ở bước 8); PUK do Ban quản lý giữ để mở khóa PIN khi cần.");
-        rbRandom = new JRadioButton("Sinh ngẫu nhiên (khuyến nghị)", true);
-        rbCustom = new JRadioButton("Tự nhập PIN và PUK");
+        banner(p, Theme.Tone.INFO, "Thẻ được cấp với PIN MẶC ĐỊNH do ban quản lý cấu hình (hằng số công khai) — nhân viên không chọn PIN cho cư dân. "
+                + "Cư dân đăng nhập tài khoản RESIDENT và BẮT BUỘC đổi PIN ở lần đăng nhập đầu; tới lúc đó thẻ không dùng được cho giao dịch "
+                + "và không đọc được dữ liệu.");
+        banner(p, Theme.Tone.WARNING, "Chọn cách đặt PUK (mã mở khóa PIN do Ban quản lý giữ, 5 lần thử). PUK chỉ hiển thị MỘT lần ở bước hoàn tất.");
+        rbRandom = new JRadioButton("Sinh ngẫu nhiên 12 chữ số (khuyến nghị)", true);
+        rbCustom = new JRadioButton("Tự nhập PUK (8–16 chữ số)");
         ButtonGroup bg = new ButtonGroup();
         for (JRadioButton rb : new JRadioButton[]{rbRandom, rbCustom}) {
             rb.setOpaque(false);
             rb.setFont(Theme.FONT_LABEL);
             rb.setAlignmentX(Component.LEFT_ALIGNMENT);
             bg.add(rb);
-            choicePanel.add(rb);
+            p.add(rb);
         }
-        choicePanel.add(Box.createVerticalStrut(10));
-
-        customFields = new JPanel(new GridLayout(2, 2, 14, 0));
+        p.add(Box.createVerticalStrut(10));
+        customFields = new JPanel(new GridLayout(1, 2, 14, 0));
         customFields.setOpaque(false);
         customFields.setAlignmentX(Component.LEFT_ALIGNMENT);
-        customFields.setMaximumSize(new Dimension(520, 170));
-        JPasswordField[] pf = new JPasswordField[4];
-        String[] labels = {"PIN ban đầu", "Nhập lại PIN", "PUK (8 chữ số)", "Nhập lại PUK"};
-        String[] holders = {"6–8 chữ số", "Nhập lại PIN", "8 chữ số", "Nhập lại PUK"};
-        FormField[] ff = new FormField[4];
-        for (int i = 0; i < 4; i++) {
-            pf[i] = new JPasswordField();
+        customFields.setMaximumSize(new Dimension(520, 90));
+        secPuk = new JPasswordField();
+        secPukConfirm = new JPasswordField();
+        String[] labels = {"PUK (8–16 chữ số)", "Nhập lại PUK"};
+        String[] holders = {"8–16 chữ số", "Nhập lại PUK"};
+        JPasswordField[] pf = {secPuk, secPukConfirm};
+        FormField[] ff = new FormField[2];
+        for (int i = 0; i < 2; i++) {
             pf[i].putClientProperty("JPasswordField.showRevealButton", true);
             pf[i].putClientProperty("JTextField.placeholderText", holders[i]);
             pf[i].setPreferredSize(new Dimension(220, Theme.CONTROL_HEIGHT));
             ff[i] = new FormField(labels[i], pf[i]);
             customFields.add(ff[i]);
         }
-        secPin = pf[0]; secPinConfirm = pf[1]; secPuk = pf[2]; secPukConfirm = pf[3];
-        secPinField = ff[0]; secPinConfirmField = ff[1]; secPukField = ff[2]; secPukConfirmField = ff[3];
+        secPukField = ff[0];
+        secPukConfirmField = ff[1];
         customFields.setVisible(false);
-        choicePanel.add(customFields);
+        p.add(customFields);
         java.awt.event.ActionListener toggle = e -> {
             customFields.setVisible(rbCustom.isSelected());
-            if (rbCustom.isSelected()) secPin.requestFocusInWindow();
-            choicePanel.revalidate();
-            Window w = SwingUtilities.getWindowAncestor(choicePanel);
+            if (rbCustom.isSelected()) secPuk.requestFocusInWindow();
+            Window w = SwingUtilities.getWindowAncestor(customFields);
             if (w != null) w.pack();
         };
         rbRandom.addActionListener(toggle);
         rbCustom.addActionListener(toggle);
-        p.add(choicePanel);
-
-        // --- pha 2: hiển thị MỘT lần + xuất file
-        revealPanel = new JPanel();
-        revealPanel.setOpaque(false);
-        revealPanel.setLayout(new BoxLayout(revealPanel, BoxLayout.Y_AXIS));
-        revealPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        revealPanel.setVisible(false);
-        banner(revealPanel, Theme.Tone.WARNING, "Ghi lại PIN ban đầu và PUK ngay bây giờ. Thông tin này chỉ hiển thị MỘT lần, không được lưu trữ "
-                + "và sẽ không hiển thị lại sau khi bấm \"Đã ghi lại\".");
-        JComponent holder = new JPanel(new BorderLayout());
-        holder.setOpaque(false);
-        holder.setAlignmentX(Component.LEFT_ALIGNMENT);
-        holder.setMaximumSize(new Dimension(520, 104));
-        holder.putClientProperty("src.secretHolder", Boolean.TRUE);
-        revealPanel.add(holder);
-        revealPanel.add(Box.createVerticalStrut(10));
-        JPanel exportRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        exportRow.setOpaque(false);
-        exportRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-        JButton export = Buttons.secondary("Xuất file PIN/PUK (.txt)", "file-export");
-        export.addActionListener(e -> exportSecrets());
-        exportRow.add(export);
-        revealPanel.add(exportRow);
-        revealPanel.add(Box.createVerticalStrut(6));
-        JLabel note = new JLabel(Html.wrap("File xuất ra chứa PIN/PUK dạng chữ rõ: chỉ giao cho người có thẩm quyền, cất nơi an toàn "
-                + "và xóa sau khi dùng. Hệ thống ghi audit việc xuất file (không ghi giá trị).", 410));
-        note.setFont(Theme.FONT_SMALL);
-        note.setForeground(Theme.TEXT_SECONDARY);
-        note.setAlignmentX(Component.LEFT_ALIGNMENT);
-        revealPanel.add(note);
-        p.add(revealPanel);
     }
 
     /** Rút gọn thông báo của PinPolicy cho vừa chiều rộng ô nhập. */
@@ -584,148 +579,56 @@ public class CardIssueWizardDialog extends JDialog {
         return m == null ? null : m.replace(": không dùng dãy số lặp hoặc liên tiếp.", " (dãy lặp/liên tiếp)");
     }
 
-    /** Pha 1 -> tạo PIN/PUK (ngẫu nhiên hoặc tự nhập đã kiểm tra) rồi chuyển sang pha hiển thị. */
+    /** Bước 5: kiểm PUK tự nhập (nếu có) rồi gọi service; xong chạy tiếp các bước 6–10. PUK không hiển thị ở đây (xem bước hoàn tất). */
     private void doPrepareSecrets() {
-        char[] cp = null, cu = null;
+        char[] cu = null;
         if (rbCustom != null && rbCustom.isSelected()) {
-            char[] a = secPin.getPassword(), b = secPinConfirm.getPassword();
             char[] c = secPuk.getPassword(), d = secPukConfirm.getPassword();
-            secPinField.clearError(); secPinConfirmField.clearError(); secPukField.clearError(); secPukConfirmField.clearError();
+            secPukField.clearError(); secPukConfirmField.clearError();
             boolean bad = false;
             try {
-                try { PinPolicy.validate(a); } catch (AppException e) { secPinField.setError(brief(e.getMessage())); bad = true; }
-                if (!bad && !Arrays.equals(a, b)) { secPinConfirmField.setError("PIN nhập lại không khớp"); bad = true; }
-                boolean pukBad = false;
-                try { PinPolicy.validatePuk(c); } catch (AppException e) { secPukField.setError(brief(e.getMessage())); pukBad = true; }
-                if (!pukBad && !Arrays.equals(c, d)) { secPukConfirmField.setError("PUK nhập lại không khớp"); pukBad = true; }
-                bad |= pukBad;
-                if (!bad && Arrays.equals(a, c)) { secPukField.setError("PUK phải khác PIN"); bad = true; }
+                try { PinPolicy.validatePuk(c); } catch (AppException e) { secPukField.setError(brief(e.getMessage())); bad = true; }
+                if (!bad && !Arrays.equals(c, d)) { secPukConfirmField.setError("PUK nhập lại không khớp"); bad = true; }
             } finally {
-                Arrays.fill(b, '\0'); Arrays.fill(d, '\0');
-                if (bad) { Arrays.fill(a, '\0'); Arrays.fill(c, '\0'); }
+                Arrays.fill(d, '\0');
+                if (bad) Arrays.fill(c, '\0');
             }
             if (bad) return;
-            secPin.setText(""); secPinConfirm.setText(""); secPuk.setText(""); secPukConfirm.setText("");
-            cp = a; cu = c;
+            secPuk.setText(""); secPukConfirm.setText("");
+            cu = c;
         }
-        final char[] fp = cp, fu = cu;
-        runStep(4, "Đang tạo PIN ban đầu và PUK…", () -> {
+        final char[] fu = cu;
+        runStep(4, running(4), () -> {
             try {
-                return session.prepareInitialSecrets(fp, fu);
+                InitialSecrets sec = session.prepareInitialSecrets(fu);
+                sec.wipe();   // bản sao này không dùng: bí mật hiển thị một lần ở IssueResult cuối quy trình
+                return null;
             } finally {
-                if (fp != null) Arrays.fill(fp, '\0');
                 if (fu != null) Arrays.fill(fu, '\0');
             }
         }, res -> {
-            InitialSecrets sec = (InitialSecrets) res;
-            try {
-                stepper.setStatus(4, IssueStepper.Status.PENDING);   // chờ nhân viên ghi lại
-                busy = false;
-                showSecrets(sec.pin().clone(), sec.puk().clone());
-            } finally {
-                sec.wipe();
-            }
-            note("• Bước 5: PIN/PUK đã hiển thị một lần");
+            note("✓ Bước 5: PIN mặc định + PUK " + (fu == null ? "ngẫu nhiên 12 số" : "nhập tay") + " đã sẵn sàng (PUK hiển thị ở bước cuối)");
+            runChain(5);
         });
     }
 
-    /** Ghi PIN/PUK ra file văn bản (UTF-8) do nhân viên chọn; ghi audit sự kiện (không kèm giá trị). */
+    /** Xuất ra file CHỈ PUK và thông tin tài khoản cư dân (PIN mặc định là hằng số công khai nên không ghi như bí mật). */
     private void exportSecrets() {
-        if (secretBox == null || secretBox.isWiped()) return;
-        String number = previewMode ? previewCard : (session == null ? null : session.cardNumber());
-        JFileChooser fc = new JFileChooser();
-        fc.setDialogTitle("Xuất PIN/PUK ra file");
-        fc.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter("Tệp văn bản (*.txt)", "txt"));
-        fc.setSelectedFile(new java.io.File("PIN-PUK_" + (number == null ? "the" : number) + ".txt"));
-        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
-        java.io.File f = fc.getSelectedFile();
-        if (!f.getName().toLowerCase().endsWith(".txt")) f = new java.io.File(f.getParentFile(), f.getName() + ".txt");
-        if (f.exists() && !Dialogs.confirm(this, "Ghi đè file", "File \"" + f.getName() + "\" đã tồn tại. Ghi đè?", true, "Ghi đè", "Hủy")) return;
-        char[] pin = secretBox.pinCopy(), puk = secretBox.pukCopy();
-        if (pin == null || puk == null) return;
-        String nl = System.lineSeparator();
-        try (java.io.BufferedWriter w = java.nio.file.Files.newBufferedWriter(f.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
-            w.write('﻿');   // BOM để Notepad đời cũ đọc đúng tiếng Việt
-            w.write("SMART RESIDENT CARD - PIN/PUK BAN ĐẦU" + nl);
-            w.write("==================================" + nl);
-            w.write("Số thẻ     : " + (number == null ? "—" : number) + nl);
-            w.write("Cư dân     : " + (residentLabel == null ? "—" : residentLabel) + nl);
-            w.write("Thời điểm  : " + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")) + nl);
-            w.write(nl);
-            w.write("PIN ban đầu: "); w.write(pin); w.write(nl);
-            w.write("PUK        : "); w.write(puk); w.write(nl);
-            w.write(nl);
-            w.write("LƯU Ý: PIN ban đầu chỉ dùng một lần, cư dân phải đặt PIN mới khi nhận thẻ (bước 8)." + nl);
-            w.write("PUK dùng để mở khóa PIN - giao cho Ban quản lý giữ. File chứa thông tin mật dạng chữ rõ:" + nl);
-            w.write("cất nơi an toàn và xóa file ngay sau khi đã lưu vào nơi bảo mật." + nl);
-        } catch (java.io.IOException | RuntimeException e) {
-            Dialogs.error(this, new AppException(com.smartresident.error.ErrorCode.INTERNAL_ERROR, "Không ghi được file: " + e.getMessage()));
-            return;
-        } finally {
-            Arrays.fill(pin, '\0');
-            Arrays.fill(puk, '\0');
-        }
-        Toaster.success(this, "Đã xuất file " + f.getName());
-        if (!previewMode && session != null) {
+        if (secretBox == null || secretBox.isWiped() || result == null) return;
+        String number = result.cardNumber();
+        char[] puk = secretBox.copyOf(0);
+        char[] user = result.account() == null ? null : result.account().username().toCharArray();
+        char[] tmp = secretBox.copyOf(2);
+        boolean ok = SecretExport.export(this, "Xuất PUK và tài khoản cư dân ra file", "PUK-TaiKhoan_" + number + ".txt",
+                "SMART RESIDENT CARD - PUK VÀ TÀI KHOẢN CƯ DÂN",
+                new String[]{"Số thẻ", "Cư dân", "PUK", "Tài khoản", "Mật khẩu tạm"},
+                new char[][]{number.toCharArray(), (result.residentName() + " (" + result.residentCode() + ")").toCharArray(), puk, user, tmp},
+                "LƯU Ý: PUK dùng để mở khóa PIN - giao cho Ban quản lý giữ.",
+                "Mật khẩu tạm chỉ dùng một lần: cư dân phải đổi ngay khi đăng nhập lần đầu.",
+                "Thẻ được cấp với PIN mặc định (công khai); cư dân phải đổi PIN ở lần đăng nhập đầu - PIN không được ghi trong file này.",
+                "File chứa thông tin mật dạng chữ rõ: cất nơi an toàn và xóa file ngay sau khi đã lưu vào nơi bảo mật.");
+        if (ok && !previewMode && session != null) {
             Async.runVoid(() -> session.auditSecretsExported(), () -> { }, e -> { /* audit lỗi không chặn người dùng */ });
-        }
-    }
-
-    /** Hiển thị PIN/PUK (bản sao) trong khung nổi bật; mảng truyền vào bị xóa ngay. */
-    private void showSecrets(char[] pin, char[] puk) {
-        try {
-            secretBox = new IssueSecretBox(pin, puk);
-        } finally {
-            Arrays.fill(pin, '\0');
-            Arrays.fill(puk, '\0');
-        }
-        if (choicePanel != null) choicePanel.setVisible(false);
-        if (revealPanel != null) revealPanel.setVisible(true);
-        setRunning(null);
-        updateButtons();
-        JComponent holder = findHolder(bodyHolder);
-        if (holder != null) {
-            holder.removeAll();
-            holder.add(secretBox, BorderLayout.CENTER);
-            holder.revalidate();
-            holder.repaint();
-        }
-        bodyHolder.revalidate();
-        bodyHolder.repaint();
-        pack();
-    }
-
-    private static JComponent findHolder(Container c) {
-        for (Component ch : c.getComponents()) {
-            if (ch instanceof JComponent jc) {
-                if (Boolean.TRUE.equals(jc.getClientProperty("src.secretHolder"))) return jc;
-                if (ch instanceof Container cc) {
-                    JComponent r = findHolder(cc);
-                    if (r != null) return r;
-                }
-            }
-        }
-        return null;
-    }
-
-    // ---- bước 8
-    private void buildPinInput(JPanel p) {
-        banner(p, Theme.Tone.INFO, "Mời CƯ DÂN tự đặt PIN mới (nhân viên không được biết PIN này). PIN gồm 6–8 chữ số, "
-                + "không dùng dãy lặp hoặc liên tiếp (111111, 123456).");
-        pinNew = new JPasswordField();
-        pinConfirm = new JPasswordField();
-        for (JPasswordField f : new JPasswordField[]{pinNew, pinConfirm}) {
-            f.putClientProperty("JPasswordField.showRevealButton", false);
-            f.putClientProperty("JTextField.placeholderText", "6–8 chữ số");
-            f.setPreferredSize(new Dimension(260, Theme.CONTROL_HEIGHT));
-        }
-        pinNewField = new FormField("PIN mới", pinNew);
-        pinConfirmField = new FormField("Nhập lại PIN mới", pinConfirm);
-        for (FormField f : new FormField[]{pinNewField, pinConfirmField}) {
-            f.setAlignmentX(Component.LEFT_ALIGNMENT);
-            f.setMaximumSize(new Dimension(320, 100));
-            p.add(f);
-            p.add(Box.createVerticalStrut(10));
         }
     }
 
@@ -737,20 +640,67 @@ public class CardIssueWizardDialog extends JDialog {
         head.add(new JLabel(Icons.get("circle-check", 36, Theme.SUCCESS)));
         head.add(Theme.label("Cấp thẻ thành công — thẻ đã ở trạng thái ACTIVE", Theme.font(15, Font.BOLD), Theme.TEXT));
         p.add(head);
-        p.add(Box.createVerticalStrut(14));
+        p.add(Box.createVerticalStrut(10));
         IssueResult r = result;
         if (r == null) return;
+        banner(p, Theme.Tone.WARNING, "Ghi lại ngay PUK" + (r.account() != null && r.account().temporaryPassword() != null ? " và mật khẩu tạm" : "")
+                + " bên dưới: chỉ hiển thị MỘT lần, không được lưu và sẽ bị xóa khi bấm \"Đã ghi lại — Đóng\".");
+        ResidentAccountService.AccountResult acc = r.account();
+        boolean hasTemp = acc != null && acc.temporaryPassword() != null;
+        if (r.secrets() != null) {
+            if (acc != null) {
+                char[] none = "(giữ nguyên mật khẩu cũ)".toCharArray();
+                secretBox = new IssueSecretBox(new String[]{"PUK (mã mở khóa PIN)", "Tài khoản cư dân", "Mật khẩu tạm"},
+                        new char[][]{r.secrets().puk(), acc.username().toCharArray(), hasTemp ? acc.temporaryPassword() : none},
+                        new boolean[]{false, true, !hasTemp});
+            } else {
+                secretBox = new IssueSecretBox(new String[]{"PUK (mã mở khóa PIN)"}, new char[][]{r.secrets().puk()}, null);
+            }
+            secretBox.setAlignmentX(Component.LEFT_ALIGNMENT);
+            p.add(secretBox);
+            p.add(Box.createVerticalStrut(8));
+            JButton export = Buttons.secondary("Xuất file PUK và tài khoản (.txt)", "file-export");
+            export.addActionListener(e -> exportSecrets());
+            JPanel ex = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+            ex.setOpaque(false);
+            ex.setAlignmentX(Component.LEFT_ALIGNMENT);
+            ex.add(export);
+            p.add(ex);
+            p.add(Box.createVerticalStrut(4));
+            p.add(RecoveryDialogs.wrapped("File xuất ra chỉ chứa PUK và thông tin tài khoản dạng chữ rõ (cất nơi an toàn, xóa sau khi dùng). "
+                    + "Không có PIN trong file: PIN mặc định là hằng số công khai. Việc xuất file được ghi audit (không ghi giá trị).", 440));
+        } else if (acc != null) {
+            banner(p, Theme.Tone.DANGER, "Không còn PUK để hiển thị (đã bị xóa). Hãy kiểm tra với quản trị viên.");
+        }
+        if (acc == null) {
+            banner(p, Theme.Tone.WARNING, "Chưa tạo/gán được tài khoản RESIDENT cho cư dân nên cư dân chưa đăng nhập đổi PIN được. "
+                    + "Dùng màn Người dùng & phân quyền hoặc cấp lại thẻ để tạo tài khoản.");
+        } else {
+            JPanel box = new JPanel();
+            box.setOpaque(false);
+            box.setLayout(new BoxLayout(box, BoxLayout.Y_AXIS));
+            box.setAlignmentX(Component.LEFT_ALIGNMENT);
+            box.setBorder(BorderFactory.createEmptyBorder(10, 0, 0, 0));
+            p.add(box);
+            Banner b = new Banner(Theme.Tone.INFO, "Thẻ được cấp với PIN mặc định (công khai). Cư dân đăng nhập bằng tài khoản trên"
+                    + (hasTemp ? ", đổi mật khẩu tạm" : "") + ", rồi vào \"Thẻ của tôi\" để đổi PIN. Tới khi đổi PIN, thẻ bị chặn đọc dữ liệu và "
+                    + "ký giao dịch.", 440);
+            b.setAlignmentX(Component.LEFT_ALIGNMENT);
+            box.add(b);
+        }
+        p.add(Box.createVerticalStrut(12));
         resultRow(p, "Số thẻ", r.cardNumber(), false);
         resultRow(p, "Cư dân", r.residentName() + " (" + r.residentCode() + ")", false);
         resultRow(p, "key_id", (r.keyLabel() == null ? "" : r.keyLabel() + "  •  ") + CardUi.shortId(r.keyId()) + "…", false);
         resultRow(p, "Fingerprint SHA-256 (public key)", r.fingerprint(), true);
         resultRow(p, "Kích hoạt lúc", CardUi.dateTime(r.activatedAt()), false);
-        JLabel note = new JLabel(Html.wrap("Hãy hướng dẫn cư dân ghi nhớ PIN vừa đặt. Có thể dùng màn \"Xác thực thẻ\" để kiểm tra thẻ.", 410));
-        note.setFont(Theme.FONT_SMALL);
-        note.setForeground(Theme.TEXT_SECONDARY);
-        note.setAlignmentX(Component.LEFT_ALIGNMENT);
-        note.setBorder(BorderFactory.createEmptyBorder(12, 0, 0, 0));
-        p.add(note);
+
+        for (String w : r.warnings()) {
+            p.add(Box.createVerticalStrut(8));
+            Banner wb = new Banner(Theme.Tone.WARNING, w, 440);
+            wb.setAlignmentX(Component.LEFT_ALIGNMENT);
+            p.add(wb);
+        }
     }
 
     private void resultRow(JPanel p, String label, String value, boolean mono) {
@@ -765,14 +715,14 @@ public class CardIssueWizardDialog extends JDialog {
         btnBack.setVisible(!closeOnly && cur == 1 && !fromReissue);
         btnCancel.setEnabled(!busy);
         btnBack.setEnabled(!busy);
-        String text = closeOnly ? "Đóng" : failedAt >= 0 ? "Thử lại" : cur == 4 ? (secretBox == null ? "Tạo PIN/PUK" : "Đã ghi lại") : "Tiếp tục";
+        String text = closeOnly ? (done ? "Đã ghi lại — Đóng" : "Đóng") : failedAt >= 0 ? "Thử lại" : cur == 4 ? "Tạo PUK và tiếp tục" : "Tiếp tục";
         btnNext.setText(text);
         boolean ok = !busy;
         if (!closeOnly && cur == 0 && failedAt < 0) ok = ok && resList != null && resList.getSelectedValue() != null;
         btnNext.setEnabled(ok);
         for (JButton b : simButtons) b.setEnabled(!busy);
         if (resSearch != null && cur == 0) { resSearch.setEnabled(!busy); resList.setEnabled(!busy); }
-        if (pinNew != null && cur == 7) { pinNew.setEnabled(!busy); pinConfirm.setEnabled(!busy); }
+        if (secPuk != null && cur == 4) { secPuk.setEnabled(!busy); secPukConfirm.setEnabled(!busy); rbRandom.setEnabled(!busy); rbCustom.setEnabled(!busy); }
     }
 
     private void setRunning(String text) {
@@ -825,16 +775,14 @@ public class CardIssueWizardDialog extends JDialog {
         hideError();
         if (f >= 0) {
             if (f == 0) doBegin();
-            else if (f == 4) { if (secretBox == null) doPrepareSecrets(); else acknowledgeSecrets(); }
-            else if (f == 7) doChangePin();
+            else if (f == 4) doPrepareSecrets();
             else runChain(f);
             return;
         }
         switch (cur) {
             case 0 -> doBegin();
             case 1 -> runChain(1);
-            case 4 -> { if (secretBox == null) doPrepareSecrets(); else acknowledgeSecrets(); }
-            case 7 -> doChangePin();
+            case 4 -> doPrepareSecrets();
             default -> { }
         }
     }
@@ -879,67 +827,30 @@ public class CardIssueWizardDialog extends JDialog {
             case 3 -> runStep(3, running(3), () -> session.createRecord(), res -> {
                 note("✓ Bước 4: Đã tạo hồ sơ thẻ " + res + " (PREPARING)");
                 busy = false;
-                renderStep(4);   // dừng: nhân viên chọn sinh ngẫu nhiên hoặc tự nhập PIN/PUK
+                renderStep(4);   // dừng: nhân viên chọn PUK ngẫu nhiên hoặc tự nhập
             });
             case 5 -> runStep(5, running(5), () -> { session.generateKey(); return null; }, res -> {
-                note("✓ Bước 6: Chip đã sinh cặp khóa ECDSA P-256");
+                note("✓ Bước 6: Đã nạp khóa Recovery, chip sinh khóa RSA-2048 + Master Key + khóa dữ liệu");
                 runChain(6);
             });
             case 6 -> runStep(6, running(6), () -> session.registerPublicKey(), res -> {
                 PublicKeyInfo k = (PublicKeyInfo) res;
-                note("✓ Bước 7: Đã đăng ký public key " + k.keyLabel());
-                busy = false;
-                renderStep(7);   // dừng: cư dân nhập PIN mới
+                note("✓ Bước 7: Đã đăng ký public key " + k.keyLabel() + " và lưu ký quỹ khóa");
+                runChain(7);
             });
-            case 8 -> runStep(8, running(8), () -> { session.verifyKeyOwnership(); return null; }, res -> {
-                note("✓ Bước 9: Chữ ký challenge hợp lệ");
+            case 7 -> runStep(7, running(7), () -> { session.verifyKeyOwnership(); return null; }, res -> {
+                note("✓ Bước 8: PIN mặc định mở khóa riêng RSA, chữ ký challenge RSA-PSS hợp lệ");
+                runChain(8);
+            });
+            case 8 -> runStep(8, running(8), () -> session.writeCardData(), res -> {
+                DataWriteResult w = (DataWriteResult) res;
+                note("✓ Bước 9: Đã ghi thông tin" + (w.photoWritten() ? " + ảnh" : "") + " lên thẻ"
+                        + (w.backupSaved() ? ", đã lưu bản sao bản mã" : ""));
                 runChain(9);
             });
             case 9 -> runStep(9, running(9), () -> session.activate(), res -> finishSuccess((IssueResult) res));
             default -> { }
         }
-    }
-
-    private void doChangePin() {
-        char[] a = pinNew.getPassword(), b = pinConfirm.getPassword();
-        pinNewField.clearError();
-        pinConfirmField.clearError();
-        try {
-            try {
-                PinPolicy.validate(a);
-            } catch (AppException e) {
-                pinNewField.setError(e.getMessage());
-                return;
-            }
-            if (!Arrays.equals(a, b)) {
-                pinConfirmField.setError("PIN nhập lại không khớp");
-                return;
-            }
-        } finally {
-            if (pinNewField.hasError() || pinConfirmField.hasError()) { Arrays.fill(a, '\0'); Arrays.fill(b, '\0'); }
-        }
-        pinNew.setText("");
-        pinConfirm.setText("");
-        final char[] pa = a, pb = b;
-        runStep(7, "Đang đặt PIN mới trên thẻ…", () -> {
-            try {
-                session.changeInitialPin(pa);
-            } finally {
-                Arrays.fill(pa, '\0');
-                Arrays.fill(pb, '\0');
-            }
-            return null;
-        }, res -> {
-            note("✓ Bước 8: Cư dân đã đặt PIN mới");
-            runChain(8);
-        });
-    }
-
-    private void acknowledgeSecrets() {
-        if (secretBox != null) { secretBox.wipe(); secretBox = null; }
-        stepper.setStatus(4, IssueStepper.Status.DONE);
-        note("✓ Bước 5: Đã ghi lại PIN/PUK (đã xóa khỏi màn hình)");
-        runChain(5);
     }
 
     /** Chạy một bước: Stepper hiện "đang chạy", Async, rồi onOk (EDT). Lỗi -> {@link #fail}. */
@@ -971,9 +882,22 @@ public class CardIssueWizardDialog extends JDialog {
         } else {
             failedAt = i;
             stepper.setStatus(i, IssueStepper.Status.PENDING);
-            showError(e.userMessage());
+            showError(withHint(e));
         }
         updateButtons();
+    }
+
+    /** Lỗi thiếu khóa Recovery / cấu hình KDF: thêm hướng dẫn hành động cụ thể cho nhân viên. */
+    private static String withHint(AppException e) {
+        String m = e.userMessage();
+        String low = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+        if (e.code() == ErrorCode.INVALID_STATE && low.contains("recovery")) {
+            m += "\nCách xử lý: đăng nhập tài khoản ADMIN → mục \"Khôi phục thẻ\" → tab \"Khóa Recovery\" → \"Tạo khóa Recovery đầu tiên\""
+                    + (Guard.can(Permission.RECOVERY_KEY_MANAGE) ? " (bạn có quyền này)." : ", rồi quay lại bấm Thử lại.");
+        } else if (e.code() == ErrorCode.INVALID_STATE && low.contains("kdf")) {
+            m += "\nCách xử lý: Quản trị viên chỉnh card.kdf_iterations trong màn Cấu hình (không hạ ngưỡng tối thiểu để chạy demo).";
+        }
+        return m;
     }
 
     private void finishSuccess(IssueResult r) {
@@ -983,28 +907,7 @@ public class CardIssueWizardDialog extends JDialog {
         for (int i = 0; i < 10; i++) stepper.setStatus(i, IssueStepper.Status.DONE);
         note("✓ Bước 10: Thẻ " + r.cardNumber() + " đã ACTIVE");
         renderStep(RESULT);
-        syncPhotoAfterIssue();
         try { onSuccess.accept(r); } catch (RuntimeException ignored) { /* callback của màn hình không được làm hỏng wizard */ }
-    }
-
-    /**
-     * Thẻ vừa cấp xong (PIN chủ thẻ vừa đặt, phiên PIN còn hiệu lực): nếu cư dân đã có ảnh trong CSDL thì ghi luôn lên thẻ.
-     * Best-effort — thất bại không ảnh hưởng việc cấp thẻ; nhân viên có thể ghi lại ở chi tiết cư dân.
-     */
-    private void syncPhotoAfterIssue() {
-        if (previewMode || session == null) return;
-        final java.util.UUID rid = session.residentId();
-        final com.smartresident.photo.CardPhotoService cps = new com.smartresident.photo.CardPhotoService();
-        Async.run(() -> {
-            com.smartresident.photo.ResidentPhoto.Meta m = new com.smartresident.photo.ResidentPhotoService().meta(rid);
-            return m == null ? null : cps.syncToCard(rid, null);
-        }, res -> {
-            if (res != null) {
-                note("✓ Đã ghi ảnh chân dung lên thẻ (" + res.photoBytes() + " byte)");
-                Toaster.success(this, "Đã ghi ảnh chân dung lên thẻ");
-            }
-        }, e -> Toaster.warn(this, "Thẻ đã cấp nhưng chưa ghi được ảnh: " + e.getMessage()
-                + " Có thể ghi lại ở chi tiết cư dân (\"Ghi ảnh lên thẻ\")."));
     }
 
     // ------------------------------------------------------------------ đóng / hủy
@@ -1031,7 +934,8 @@ public class CardIssueWizardDialog extends JDialog {
 
     @Override public void dispose() {
         if (secretBox != null) { secretBox.wipe(); secretBox = null; }
-        if (pinNew != null) { pinNew.setText(""); pinConfirm.setText(""); }
+        if (secPuk != null) { secPuk.setText(""); secPukConfirm.setText(""); }
+        if (result != null && !previewMode) result.wipe();   // PUK + mật khẩu tạm không được nằm lại trong bộ nhớ
         if (!previewMode) CardManager.get().removeListener(cardListener);
         super.dispose();
     }

@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -159,16 +160,81 @@ public class CardRepository {
         }
     }
 
-    /** Thêm khóa REGISTERED; key_label do trigger gán. Trả key_label. */
+    /** Thuật toán khóa xác thực của thẻ v2 (cột card_key.algorithm). */
+    public static final String KEY_ALGORITHM = "RSA2048-PSS-SHA256";
+
+    /** Thêm khóa (algorithm = {@link #KEY_ALGORITHM}); key_label do trigger gán. Trả key_label. */
     public String insertKey(Connection c, UUID keyId, UUID cardId, byte[] spki, String fingerprintLower, String status) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("INSERT INTO card_key(key_id, card_id, public_key, fingerprint, status) "
-                + "VALUES (?,?,?,?,?) RETURNING key_label")) {
+        return insertKey(c, keyId, cardId, spki, fingerprintLower, status, KEY_ALGORITHM);
+    }
+
+    public String insertKey(Connection c, UUID keyId, UUID cardId, byte[] spki, String fingerprintLower, String status,
+                            String algorithm) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO card_key(key_id, card_id, public_key, fingerprint, status, algorithm) "
+                + "VALUES (?,?,?,?,?,?) RETURNING key_label")) {
             ps.setObject(1, keyId);
             ps.setObject(2, cardId);
             ps.setBytes(3, spki);
             ps.setString(4, fingerprintLower);
             ps.setString(5, status);
+            ps.setString(6, algorithm);
             try (ResultSet rs = ps.executeQuery()) { rs.next(); return rs.getString(1); }
+        }
+    }
+
+    /** Đặt resident_card.pin_changed_at = now() (cư dân đã đổi PIN mặc định / đổi PIN). */
+    public void markPinChanged(Connection c, UUID cardId) throws SQLException {
+        exec(c, "UPDATE resident_card SET pin_changed_at = now() WHERE card_id = ?", cardId);
+    }
+
+    /** Thời điểm cư dân đổi PIN lần cuối; null nếu chưa đổi PIN mặc định. */
+    public LocalDateTime pinChangedAt(Connection c, UUID cardId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT pin_changed_at FROM resident_card WHERE card_id = ?")) {
+            ps.setObject(1, cardId);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? SqlUtil.ts(rs, 1) : null; }
+        }
+    }
+
+    /**
+     * Thẻ "của cư dân" để hiển thị: thẻ sống (PREPARING/PENDING/ACTIVE/BLOCKED) nếu có, nếu không thì thẻ mới nhất không phải
+     * PERSONALIZATION_FAILED (vd REVOKED). null nếu cư dân chưa từng có thẻ.
+     */
+    public CardRecord cardOfResident(Connection c, UUID residentId) throws SQLException {
+        CardRecord live = liveCardOf(c, residentId);
+        if (live != null) return live;
+        try (PreparedStatement ps = c.prepareStatement("SELECT " + CARD_COLS + " FROM resident_card WHERE resident_id = ? "
+                + "AND status <> 'PERSONALIZATION_FAILED' ORDER BY created_at DESC LIMIT 1")) {
+            ps.setObject(1, residentId);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? mapCard(rs) : null; }
+        }
+    }
+
+    // ---- challenge xác minh sở hữu khóa lúc cấp thẻ (thẻ còn PENDING nên CardAuthService chưa phát challenge được)
+
+    /** Ghi một challenge CARD_AUTH một lần (chỉ lưu SHA-256 của nonce). Trả challenge_id. */
+    public UUID insertEnrollmentChallenge(Connection c, UUID cardId, UUID keyId, byte[] nonceHash, int ttlSeconds, UUID requestedBy)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO card_challenge(card_id, key_id, nonce_hash, operation, expires_at, requested_by) "
+                + "VALUES (?,?,?,'CARD_AUTH', now() + make_interval(secs => ?), ?) RETURNING challenge_id")) {
+            ps.setObject(1, cardId);
+            ps.setObject(2, keyId);
+            ps.setBytes(3, nonceHash);
+            ps.setInt(4, ttlSeconds);
+            SqlUtil.setUuid(ps, 5, requestedBy);
+            try (ResultSet rs = ps.executeQuery()) { rs.next(); return SqlUtil.uuid(rs, 1); }
+        }
+    }
+
+    /**
+     * Dùng challenge đúng một lần: chỉ thành công (true) nếu challenge chưa dùng và chưa hết hạn; luôn đánh dấu đã dùng
+     * kèm kết quả. false = replay/hết hạn.
+     */
+    public boolean consumeChallenge(Connection c, UUID challengeId, String result) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("UPDATE card_challenge SET used_at = now(), result = ? "
+                + "WHERE challenge_id = ? AND used_at IS NULL AND expires_at > now()")) {
+            ps.setString(1, result);
+            ps.setObject(2, challengeId);
+            return ps.executeUpdate() == 1;
         }
     }
 

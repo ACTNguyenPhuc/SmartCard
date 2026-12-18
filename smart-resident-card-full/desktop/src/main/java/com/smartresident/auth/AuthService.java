@@ -5,6 +5,7 @@ import com.smartresident.audit.Audit;
 import com.smartresident.db.Db;
 import com.smartresident.error.AppException;
 import com.smartresident.error.ErrorCode;
+import com.smartresident.security.Guard;
 import com.smartresident.security.Role;
 import com.smartresident.security.Session;
 
@@ -34,8 +35,8 @@ public class AuthService {
 
     /** Kết quả xử lý trong transaction (để commit bộ đếm sai trước khi ném lỗi). */
     private record Outcome(UUID userId, String username, String fullName, Role role, String workstation,
-                           UUID sessionId, ErrorCode error, String message) {
-        static Outcome fail(ErrorCode e, String m) { return new Outcome(null, null, null, null, null, null, e, m); }
+                           UUID sessionId, UUID residentId, boolean mustChange, ErrorCode error, String message) {
+        static Outcome fail(ErrorCode e, String m) { return new Outcome(null, null, null, null, null, null, null, false, e, m); }
     }
 
     public Session login(String username, char[] password) {
@@ -47,7 +48,8 @@ public class AuthService {
             Outcome out = Db.tx(c -> attempt(c, u, password));
             if (out.error() != null) throw new AppException(out.error(), out.message());
             // Chỉ tạo phiên SAU khi transaction đã commit thành công
-            Session s = Session.start(out.userId(), out.username(), out.fullName(), out.role(), out.workstation());
+            Session s = Session.start(out.userId(), out.username(), out.fullName(), out.role(), out.workstation(),
+                    out.residentId(), out.mustChange());
             s.sessionRecordId(out.sessionId());
             return s;
         } finally {
@@ -120,8 +122,9 @@ public class AuthService {
             }
         }
         Map<String, Object> d = details("role", role.name());
+        if (u.mustChange) d.put("mustChange", true);
         Audit.logAs(c, u.id, u.username, "LOGIN_SUCCESS", "AUTH", u.username, Audit.SUCCESS, d);
-        return new Outcome(u.id, u.username, u.fullName, role, ws, sessionId, null, null);
+        return new Outcome(u.id, u.username, u.fullName, role, ws, sessionId, u.residentId, u.mustChange, null, null);
     }
 
     /** Đăng xuất: audit LOGOUT + ghi logout_at; Session.end() LUÔN được gọi. */
@@ -147,19 +150,103 @@ public class AuthService {
         }
     }
 
+    /**
+     * Đổi mật khẩu của người dùng đang đăng nhập (mọi vai trò; không cần quyền riêng, nhưng cần có phiên).
+     * Bắt buộc với tài khoản có {@code must_change_password}: xong thì {@link Session#mustChangePassword()} = false.
+     * Mật khẩu hiện tại sai bị tính như đăng nhập sai (tăng failed_login_count, vượt ngưỡng -> LOCKED + hủy phiên).
+     * Mật khẩu mới theo {@link PasswordHasher#checkPolicy} và phải khác mật khẩu cũ. Cả hai mảng đều bị xóa khi trả về.
+     * Mật khẩu không bao giờ vào audit.
+     */
+    public void changePassword(char[] oldPassword, char[] newPassword) {
+        try {
+            Session s = Guard.session();
+            if (oldPassword == null || oldPassword.length == 0) {
+                throw new AppException(ErrorCode.VALIDATION_ERROR, "Vui lòng nhập mật khẩu hiện tại.");
+            }
+            PasswordHasher.checkPolicy(newPassword);
+            if (Arrays.equals(oldPassword, newPassword)) {
+                throw new AppException(ErrorCode.VALIDATION_ERROR, "Mật khẩu mới phải khác mật khẩu hiện tại.");
+            }
+            String newHash = PasswordHasher.hash(newPassword);
+            ErrorCode failure = Db.tx(c -> {
+                UserRow u = lockUserById(c, s.userId());
+                if (u == null) return ErrorCode.AUTH_REQUIRED;
+                if (!"ACTIVE".equals(u.status)) {
+                    return "LOCKED".equals(u.status) ? ErrorCode.ACCOUNT_LOCKED : ErrorCode.ACCOUNT_DISABLED;
+                }
+                if (!PasswordHasher.verify(oldPassword, u.hash)) {
+                    int max = Math.max(1, ConfigService.readInt(c, "auth.max_failed", DEFAULT_MAX_FAILED));
+                    int count = u.failed + 1;
+                    boolean lock = count >= max;
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "UPDATE app_user SET failed_login_count = ?, status = ?, locked_at = CASE WHEN ? THEN now() ELSE locked_at END WHERE user_id = ?")) {
+                        ps.setInt(1, count);
+                        ps.setString(2, lock ? "LOCKED" : "ACTIVE");
+                        ps.setBoolean(3, lock);
+                        ps.setObject(4, u.id);
+                        ps.executeUpdate();
+                    }
+                    Map<String, Object> d = details("reason", "BAD_OLD_PASSWORD");
+                    d.put("failedCount", count);
+                    Audit.logAs(c, u.id, u.username, "PASSWORD_CHANGE_FAILED", "USER", u.username, Audit.FAILURE, d);
+                    if (lock) {
+                        Audit.logAs(c, u.id, u.username, "ACCOUNT_LOCKED", "USER", u.username, Audit.SUCCESS,
+                                details("reason", "TOO_MANY_FAILURES"));
+                        return ErrorCode.ACCOUNT_LOCKED;
+                    }
+                    return ErrorCode.AUTH_FAILED;
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE app_user SET password_hash = ?, must_change_password = false, failed_login_count = 0 WHERE user_id = ?")) {
+                    ps.setString(1, newHash);
+                    ps.setObject(2, u.id);
+                    ps.executeUpdate();
+                }
+                Map<String, Object> d = details("wasTemporary", u.mustChange);
+                Audit.logCritical(c, "PASSWORD_CHANGED", "USER", u.username, Audit.SUCCESS, d);
+                return null;
+            });
+            if (failure == ErrorCode.AUTH_FAILED) {
+                throw new AppException(failure, "Mật khẩu hiện tại không đúng.");
+            }
+            if (failure != null) {
+                if (failure == ErrorCode.ACCOUNT_LOCKED) Session.end();   // đã bị khóa (do sai quá số lần): hủy phiên
+                throw new AppException(failure);
+            }
+            s.clearMustChangePassword();
+        } finally {
+            if (oldPassword != null) Arrays.fill(oldPassword, '\0');
+            if (newPassword != null) Arrays.fill(newPassword, '\0');
+        }
+    }
+
     // ---- nội bộ ------------------------------------------------------------------------------
 
-    private record UserRow(UUID id, String username, String fullName, String hash, String status, int failed) {}
+    private static UserRow lockUserById(Connection c, UUID id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT user_id, username, full_name, password_hash, status, failed_login_count, resident_id, must_change_password "
+                        + "FROM app_user WHERE user_id = ? FOR UPDATE")) {
+            ps.setObject(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                return new UserRow(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                        rs.getString(4), rs.getString(5), rs.getInt(6), rs.getObject(7, UUID.class), rs.getBoolean(8));
+            }
+        }
+    }
+
+    private record UserRow(UUID id, String username, String fullName, String hash, String status, int failed,
+                           UUID residentId, boolean mustChange) {}
 
     private static UserRow lockUser(Connection c, String username) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT user_id, username, full_name, password_hash, status, failed_login_count "
+                "SELECT user_id, username, full_name, password_hash, status, failed_login_count, resident_id, must_change_password "
                         + "FROM app_user WHERE username = ? FOR UPDATE")) {
             ps.setString(1, username);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return null;
                 return new UserRow(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                        rs.getString(4), rs.getString(5), rs.getInt(6));
+                        rs.getString(4), rs.getString(5), rs.getInt(6), rs.getObject(7, UUID.class), rs.getBoolean(8));
             }
         }
     }

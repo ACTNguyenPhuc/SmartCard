@@ -6,13 +6,13 @@ import com.smartresident.card.CardService;
 import com.smartresident.card.PhotoCardInfo;
 import com.smartresident.card.SimulatedCardTransport;
 import com.smartresident.cards.model.IssueResult;
-import com.smartresident.cards.model.InitialSecrets;
 import com.smartresident.cards.service.CardIssueService;
 import com.smartresident.cards.service.IssueSession;
 import com.smartresident.error.AppException;
 import com.smartresident.error.ErrorCode;
 import com.smartresident.resident.model.ResidentLookup;
 import com.smartresident.resident.service.ResidentService;
+import com.smartresident.testsupport.IssueTestKit;
 import com.smartresident.testsupport.PgTestSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,13 +27,14 @@ import java.util.UUID;
 import static com.smartresident.testsupport.CardFixtures.count;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Ảnh cư dân: lưu PostgreSQL + đồng bộ lên thẻ ảo (nhiều APDU, kiểm tra bộ nhớ, PIN, đúng chủ thẻ). */
+/** Ảnh cư dân: lưu PostgreSQL + đồng bộ lên thẻ ảo (nhiều APDU khối 192 B, AES-256-GCM, kiểm tra bộ nhớ, PIN, đúng chủ thẻ). */
 @ExtendWith({PgTestSupport.class, PgTestSupport.ResetEach.class})
 class ResidentPhotoCardTest {
 
-    private final SimulatedCardTransport sim = new SimulatedCardTransport(null);
-    private final CardService svc = new CardService(sim);
-    private final CardIssueService issue = new CardIssueService(() -> svc, new ArrayList<CardManager.ServerSideState>()::add);
+    private final IssueTestKit kit = new IssueTestKit();
+    private final SimulatedCardTransport sim = kit.sim;
+    private final CardService svc = kit.svc;
+    private final CardIssueService issue = kit.issue;
     private final ResidentPhotoService photos = new ResidentPhotoService();
     private final CardPhotoService cardPhotos = new CardPhotoService(() -> svc);
     private final char[] pin = "482916".toCharArray();
@@ -42,6 +43,7 @@ class ResidentPhotoCardTest {
 
     @BeforeEach
     void setUp() {
+        IssueTestKit.installRecoveryKey();
         PgTestSupport.loginAs("manager", "Demo@123");
         sim.insertBlankCard();
         List<ResidentLookup> el = new ResidentService().eligibleForCard();
@@ -57,17 +59,8 @@ class ResidentPhotoCardTest {
     }
 
     private IssueResult issueCard(UUID resident) {
-        IssueSession s = issue.begin(resident);
-        s.connectCard();
-        s.confirmApplet();
-        s.createRecord();
-        InitialSecrets sec = s.prepareInitialSecrets();
-        sec.wipe();
-        s.generateKey();
-        s.registerPublicKey();
-        s.changeInitialPin(pin.clone());
-        s.verifyKeyOwnership();
-        return s.activate();
+        kit.pin = pin;
+        return kit.issueAndChangePin(resident);
     }
 
     static AppException fails(Runnable r, ErrorCode code) {
@@ -149,7 +142,8 @@ class ResidentPhotoCardTest {
         issueCard(owner);
         photos.save(owner, fileA);
         int len = photos.get(owner).cardData().length;
-        sim.setPersistentMemory(len + Apdu.PHOTO_RESERVE - 1);           // thiếu đúng 1 byte
+        int need = Apdu.objectStorageSize(len) + Apdu.PHOTO_RESERVE;   // prefix 8 + (bản mã + tag 16) theo khối 192 + dự phòng
+        sim.setPersistentMemory(need - 1);           // thiếu đúng 1 byte
         PhotoCardInfo info = cardPhotos.inspectCard();
         assertFalse(info.canStore(len));
         assertEquals(1, info.shortfall(len));
@@ -157,8 +151,23 @@ class ResidentPhotoCardTest {
         assertTrue(e.getMessage().contains("bộ nhớ"), e.getMessage());
         assertFalse(svc.getPhotoInfo().hasPhoto());                      // chưa ghi gì
         assertFalse(photos.meta(owner).syncedToCard());
-        sim.setPersistentMemory(len + Apdu.PHOTO_RESERVE);                 // vừa đủ
+        sim.setPersistentMemory(need);                                     // vừa đủ
         assertTrue(cardPhotos.syncToCard(owner, pin.clone()).written());
+    }
+
+    @Test
+    void photoWrittenWithDefaultPinIsOnlyReadableAfterPinChange() {
+        photos.save(owner, fileA);                               // ảnh có sẵn trong DB -> luồng cấp thẻ ghi lên thẻ ở bước 9
+        IssueSession s = kit.runUntilActivate(owner);
+        assertTrue(svc.getPhotoInfo().hasPhoto());
+        svc.resetSessionQuietly();
+        svc.verifyPin(kit.pinInitial.clone());
+        fails(cardPhotos::readCardPhoto, ErrorCode.PIN_CHANGE_REQUIRED);   // chưa đọc được cho tới khi cư dân đổi PIN
+        IssueResult res = s.activate();
+        kit.changePinOnChip(res.cardId(), pin);
+        svc.verifyPin(pin.clone());
+        assertArrayEquals(photos.get(owner).cardData(), cardPhotos.readCardPhoto());
+        assertEquals(1, count("SELECT count(*) FROM card_data_backup WHERE card_id=?::uuid AND obj_type=2", res.cardId().toString()));
     }
 
     @Test

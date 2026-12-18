@@ -3,8 +3,9 @@ package com.smartresident.cards.model;
 import java.util.Arrays;
 
 /**
- * PIN ban đầu (6 chữ số) và PUK (8 chữ số) sinh ngẫu nhiên ở bước 5, để UI hiển thị MỘT LẦN cho nhân viên/cư dân.
- * Không bao giờ được lưu DB/log. UI phải gọi {@link #wipe()} ngay sau khi hiển thị. toString không lộ giá trị.
+ * PIN mặc định (hằng số công khai {@code card.default_pin}) và PUK (8–16 chữ số, hệ thống sinh 12 chữ số hoặc nhập tay) của một
+ * thẻ vừa cấp/khôi phục, để UI hiển thị MỘT LẦN. Không bao giờ được lưu DB/log. UI phải gọi {@link #wipe()} ngay sau khi hiển thị.
+ * toString không lộ giá trị.
  */
 public final class InitialSecrets {
     private final char[] pin;

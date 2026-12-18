@@ -59,7 +59,7 @@ class CardManagerTest {
         assertEquals(List.of(CardState.CARD_DETECTED, CardState.APPLET_SELECTED), events, "phải đi qua CARD_DETECTED");
 
         CardService svc = mgr.service();
-        svc.personalize(UUID.randomUUID(), UUID.randomUUID(), PIN.clone(), PUK.clone());
+        com.smartresident.testsupport.CardTestSupport.personalize(svc, UUID.randomUUID(), UUID.randomUUID(), PIN, PUK);
         svc.setCardState(Apdu.STATE_ACTIVE, PUK.clone());
         assertEquals(CardState.APPLET_SELECTED, mgr.state());
         assertEquals(Apdu.STATE_ACTIVE, mgr.cardInfo().state());
@@ -86,7 +86,7 @@ class CardManagerTest {
         sim.insertBlankCard();
         mgr.refresh();
         CardService svc = mgr.service();
-        svc.personalize(UUID.randomUUID(), UUID.randomUUID(), PIN.clone(), PUK.clone());
+        com.smartresident.testsupport.CardTestSupport.personalize(svc, UUID.randomUUID(), UUID.randomUUID(), PIN, PUK);
         svc.verifyPin(PIN.clone());
         assertEquals(CardState.PIN_VERIFIED, mgr.state());
         sim.reset();           // reset nguồn, thẻ vẫn cắm
@@ -105,7 +105,7 @@ class CardManagerTest {
         sim.insertBlankCard();
         mgr.refresh();
         CardService svc = mgr.service();
-        svc.personalize(UUID.randomUUID(), UUID.randomUUID(), PIN.clone(), PUK.clone());
+        com.smartresident.testsupport.CardTestSupport.personalize(svc, UUID.randomUUID(), UUID.randomUUID(), PIN, PUK);
         for (int i = 0; i < 3; i++) {
             try { svc.verifyPin("000000".toCharArray()); } catch (AppException e) { /* mong đợi */ }
         }
@@ -119,7 +119,7 @@ class CardManagerTest {
         sim.insertBlankCard();
         mgr.refresh();
         CardService svc = mgr.service();
-        svc.personalize(UUID.randomUUID(), UUID.randomUUID(), PIN.clone(), PUK.clone());
+        com.smartresident.testsupport.CardTestSupport.personalize(svc, UUID.randomUUID(), UUID.randomUUID(), PIN, PUK);
         svc.setCardState(Apdu.STATE_ACTIVE, PUK.clone());
         svc.setCardState(Apdu.STATE_BLOCKED, PUK.clone());
         assertEquals(CardState.CARD_BLOCKED, mgr.state());
@@ -161,13 +161,13 @@ class CardManagerTest {
         sim.insertBlankCard();
         mgr.refresh();
         CardService svc = mgr.service();
-        svc.personalize(UUID.randomUUID(), UUID.randomUUID(), PIN.clone(), PUK.clone());
+        com.smartresident.testsupport.CardTestSupport.personalize(svc, UUID.randomUUID(), UUID.randomUUID(), PIN, PUK);
         svc.setCardState(Apdu.STATE_ACTIVE, PUK.clone());
         svc.verifyPin(PIN.clone());
         assertEquals(CardState.PIN_VERIFIED, mgr.state());
 
         sim.removeCardAfterCommands(0);
-        AppException e = assertThrows(AppException.class, () -> svc.signTransaction(new byte[] {1, 2, 3}));
+        AppException e = assertThrows(AppException.class, () -> svc.signTransaction(new byte[] {1, 1, 2, 0, 3}));
         assertEquals(ErrorCode.CARD_NOT_PRESENT, e.code());
         // trạng thái được cập nhật ngay, không cần chờ polling; không crash
         assertEquals(CardState.NO_CARD, mgr.state());
@@ -199,7 +199,7 @@ class CardManagerTest {
         sim.insertBlankCard();
         mgr.refresh();
         CardService svc = mgr.service();
-        svc.personalize(UUID.randomUUID(), UUID.randomUUID(), PIN.clone(), PUK.clone());
+        com.smartresident.testsupport.CardTestSupport.personalize(svc, UUID.randomUUID(), UUID.randomUUID(), PIN, PUK);
         mgr.setPinSessionTimeoutMs(30);
         svc.verifyPin(PIN.clone());
         assertEquals(CardState.PIN_VERIFIED, mgr.state());

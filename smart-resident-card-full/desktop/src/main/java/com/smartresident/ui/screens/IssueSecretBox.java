@@ -8,31 +8,43 @@ import java.awt.geom.RoundRectangle2D;
 import java.util.Arrays;
 
 /**
- * Khung nổi bật hiển thị PIN ban đầu + PUK MỘT lần (bước 5 wizard). Vẽ trực tiếp từ char[] (drawChars) để không tạo
- * {@code String} chứa bí mật; {@link #wipe()} xóa mảng và vẽ lại thành trống.
+ * Khung nổi bật hiển thị bí mật MỘT lần (PUK, tài khoản + mật khẩu tạm của cư dân...): mỗi dòng là một cặp "nhãn → giá trị".
+ * Vẽ trực tiếp từ char[] (drawChars) để không tạo {@code String} chứa bí mật; {@link #wipe()} xóa mảng và vẽ lại thành "đã xóa".
+ * KHÔNG dùng để hiện PIN mặc định như một bí mật: PIN mặc định là hằng số công khai.
  */
 class IssueSecretBox extends JComponent {
-    private char[] pin, puk;
+    private static final int ROW_H = 46, PAD = 14;
 
-    IssueSecretBox(char[] pin, char[] puk) {
-        this.pin = pin == null ? new char[0] : pin.clone();
-        this.puk = puk == null ? new char[0] : puk.clone();
+    private final String[] captions;
+    private char[][] values;
+    /** true: giá trị là chuỗi văn bản (tên đăng nhập) chứ không phải bí mật - vẫn vẽ bằng drawChars, không bị wipe thành "đã xóa". */
+    private final boolean[] plain;
+
+    /** @param plain null = mọi dòng đều là bí mật; ngược lại dòng i true thì giữ nguyên sau wipe (vd tên đăng nhập) */
+    IssueSecretBox(String[] captions, char[][] values, boolean[] plain) {
+        this.captions = captions.clone();
+        this.values = new char[values.length][];
+        for (int i = 0; i < values.length; i++) this.values[i] = values[i] == null ? new char[0] : values[i].clone();
+        this.plain = plain == null ? new boolean[captions.length] : plain.clone();
         setOpaque(false);
-        setPreferredSize(new Dimension(520, 104));
+        setPreferredSize(new Dimension(520, PAD * 2 + ROW_H * captions.length));
     }
 
-    boolean isWiped() { return pin == null; }
+    private boolean wiped;
 
-    /** Bản sao PIN/PUK để xuất file; người gọi phải tự xóa mảng (Arrays.fill) sau khi dùng. Null nếu đã {@link #wipe()}. */
-    char[] pinCopy() { return pin == null ? null : pin.clone(); }
+    boolean isWiped() { return wiped; }
 
-    char[] pukCopy() { return puk == null ? null : puk.clone(); }
+    /** Bản sao giá trị dòng i để xuất file; người gọi phải tự xóa mảng sau khi dùng. Null nếu dòng đó đã bị xóa. */
+    char[] copyOf(int i) { return values[i] == null ? null : values[i].clone(); }
 
+    /** Xóa mọi dòng bí mật (dòng "plain" như tên đăng nhập được giữ lại). */
     void wipe() {
-        if (pin != null) Arrays.fill(pin, '\0');
-        if (puk != null) Arrays.fill(puk, '\0');
-        pin = null;
-        puk = null;
+        for (int i = 0; i < values.length; i++) {
+            if (plain[i]) continue;
+            if (values[i] != null) Arrays.fill(values[i], '\0');
+            values[i] = null;
+        }
+        wiped = true;
         repaint();
     }
 
@@ -46,41 +58,35 @@ class IssueSecretBox extends JComponent {
         g2.setColor(Theme.WARNING);
         g2.setStroke(new BasicStroke(2f));
         g2.draw(new RoundRectangle2D.Float(1, 1, w - 2, h - 2, Theme.ARC * 2, Theme.ARC * 2));
-        int half = w / 2;
-        g2.setColor(Theme.hex("#FDE68A"));
-        g2.fillRect(half, 14, 1, h - 28);
-        column(g2, "PIN ban đầu", pin, 0, half);
-        column(g2, "PUK (mã mở khóa)", puk, half, w - half);
-        g2.dispose();
-    }
-
-    private void column(Graphics2D g2, String caption, char[] secret, int x0, int width) {
-        g2.setFont(Theme.FONT_SMALL);
-        g2.setColor(Theme.TEXT_SECONDARY);
-        FontMetrics cm = g2.getFontMetrics();
-        g2.drawString(caption, x0 + (width - cm.stringWidth(caption)) / 2, 30);
-        Font f = new Font(Font.MONOSPACED, Font.BOLD, 28);
-        g2.setFont(f);
-        g2.setColor(Theme.TEXT);
-        FontMetrics fm = g2.getFontMetrics();
-        int gap = 6;
-        if (secret == null) {
-            String s = "— đã xóa —";
+        int split = Math.min(190, w / 3);
+        for (int i = 0; i < captions.length; i++) {
+            int y0 = PAD + i * ROW_H;
+            if (i > 0) {
+                g2.setColor(Theme.hex("#FDE68A"));
+                g2.fillRect(PAD, y0, w - PAD * 2, 1);
+            }
             g2.setFont(Theme.FONT_LABEL);
-            g2.setColor(Theme.TEXT_DISABLED);
-            g2.drawString(s, x0 + (width - g2.getFontMetrics().stringWidth(s)) / 2, 72);
-            return;
+            g2.setColor(Theme.TEXT_SECONDARY);
+            g2.drawString(captions[i], PAD, y0 + ROW_H / 2 + 5);
+            char[] v = values[i];
+            if (v == null) {
+                g2.setFont(Theme.FONT_LABEL);
+                g2.setColor(Theme.TEXT_DISABLED);
+                g2.drawString("— đã xóa khỏi màn hình —", PAD + split, y0 + ROW_H / 2 + 5);
+                continue;
+            }
+            g2.setFont(new Font(Font.MONOSPACED, Font.BOLD, v.length > 16 ? 18 : 22));
+            g2.setColor(Theme.TEXT);
+            FontMetrics fm = g2.getFontMetrics();
+            int x = PAD + split;
+            char[] one = new char[1];   // vẽ từng ký tự, không tạo String
+            for (char c : v) {
+                one[0] = c;
+                g2.drawChars(one, 0, 1, x, y0 + ROW_H / 2 + 7);
+                x += fm.charWidth(c) + 3;
+            }
+            one[0] = '\u0000';
         }
-        int total = 0;
-        for (char c : secret) total += fm.charWidth(c) + gap;
-        total -= gap;
-        int x = x0 + (width - total) / 2;
-        char[] one = new char[1];   // vẽ từng ký tự, không tạo String
-        for (char c : secret) {
-            one[0] = c;
-            g2.drawChars(one, 0, 1, x, 74);
-            x += fm.charWidth(c) + gap;
-        }
-        one[0] = '\u0000';
+        g2.dispose();
     }
 }

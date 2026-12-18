@@ -31,7 +31,7 @@ class CardDataDialogTest {
         CardService svc = new CardService(sim);
         var blank = svc.getCardInfo();
         assertTrue(blank.isBlank());
-        svc.personalize(UUID.randomUUID(), UUID.randomUUID(), "123456".toCharArray(), "87654321".getBytes());
+        com.smartresident.testsupport.CardTestSupport.personalize(svc, UUID.randomUUID(), UUID.randomUUID(), "123456".toCharArray(), "87654321".getBytes());
         var info = svc.getCardInfo();
         assertEquals(1, info.state());
         // dữ liệu hiển thị không bao giờ chứa PIN/PUK
